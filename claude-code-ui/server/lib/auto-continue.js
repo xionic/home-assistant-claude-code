@@ -13,12 +13,13 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import {
   AUTO_CONTINUE_FILE, AUTO_CONTINUE_BUFFER_MS, AUTO_CONTINUE_MAX_ATTEMPTS,
-  AUTO_CONTINUE_PROMPT, LIMIT_OFFER_GRACE_MS,
+  AUTO_CONTINUE_PROMPT, LIMIT_OFFER_GRACE_MS, MAX_CONCURRENT_CHATS,
 } from './config.js';
 import { log, vlog } from './log.js';
 import { broadcast } from './broadcast.js';
 import { runtime } from './state.js';
 import { isSubscriptionAuth } from './auth.js';
+import { getRun, runningCount } from './runs.js';
 
 /**
  * `enabled` is the user toggle; `pending` is a scheduled resume; `offer` is the
@@ -52,21 +53,29 @@ export function save() {
   catch (e) { console.warn('Could not save auto-continue state:', e.message); }
 }
 
-/** The offer, if it still means anything: same session, and not long past. */
-export function liveLimitOffer() {
+/** The offer, if it still means anything for the chat being looked at: same
+ *  session, and not long past. */
+export function liveLimitOffer(sessionId) {
   const o = autoContinue.offer;
-  if (!o || !runtime.activeSessionId) return null;
-  if (o.sessionId && o.sessionId !== runtime.activeSessionId) return null;
+  if (!o || !sessionId) return null;
+  if (o.sessionId && o.sessionId !== sessionId) return null;
   if (Date.now() > o.resetsAt * 1000 + LIMIT_OFFER_GRACE_MS) return null;
   return o;
 }
 
-export function clearLimitOffer(reason) {
-  if (!autoContinue.offer) return;
+/** Does this pending/offer record belong to `sessionId`? One saved by an older
+ *  version has no session, and is taken to belong to whatever asks. */
+function belongsTo(record, sessionId) {
+  return !record.sessionId || !sessionId || record.sessionId === sessionId;
+}
+
+export function clearLimitOffer(reason, sessionId) {
+  if (!autoContinue.offer || !belongsTo(autoContinue.offer, sessionId)) return;
+  const was = autoContinue.offer;
   autoContinue.offer = null;
   save();
   vlog(`limit offer cleared (${reason})`);
-  broadcast({ type: 'limit_offer_cleared' });
+  broadcast({ type: 'limit_offer_cleared', sessionId: was.sessionId });
 }
 
 function clearTimer() {
@@ -89,17 +98,20 @@ export function schedule(pending) {
   log('INFO', `auto-continue: ${pending.rateLimitType} limit hit; resuming at ` +
     `${new Date(fireAt).toISOString()} (in ${Math.round(delay / 1000)}s, attempt ${pending.attempts})`);
   broadcast({ type: 'auto_continue_pending', resetsAt: pending.resetsAt,
-    rateLimitType: pending.rateLimitType, attempts: pending.attempts });
+    rateLimitType: pending.rateLimitType, attempts: pending.attempts, sessionId: pending.sessionId });
   timer = setTimeout(fire, delay);
 }
 
-export function cancel(reason) {
+export function cancel(reason, sessionId) {
+  // A prompt (or a deletion) in one chat must not cancel another chat's resume.
+  if (autoContinue.pending && !belongsTo(autoContinue.pending, sessionId)) return;
   clearTimer();
   if (!autoContinue.pending) return;
+  const was = autoContinue.pending;
   autoContinue.pending = null;
   save();
   log('INFO', `auto-continue: pending resume cancelled (${reason})`);
-  broadcast({ type: 'auto_continue_cancelled', reason });
+  broadcast({ type: 'auto_continue_cancelled', reason, sessionId: was.sessionId });
 }
 
 function fire() {
@@ -108,20 +120,26 @@ function fire() {
   if (!pending) return;
   if (!autoContinue.enabled) return cancel('disabled');
   if (!isSubscriptionAuth()) return cancel('not-subscription');
-  if (!runtime.activeSessionId) return cancel('no-active-session');
-  // A run is somehow already active — wait and retry rather than overlap it.
-  if (runtime.activeQuery) { timer = setTimeout(fire, 30000); return; }
+  // The chat that hit the limit — not whichever one is on screen now. A pending
+  // saved before chats could run side by side has no session; it was the one
+  // last viewed.
+  const sessionId = pending.sessionId || runtime.lastViewedSessionId;
+  if (!sessionId) return cancel('no-active-session');
+  // That chat already has a run, or every slot is taken — wait and retry rather
+  // than overlap it or be refused.
+  if (getRun(sessionId) || runningCount() >= MAX_CONCURRENT_CHATS) { timer = setTimeout(fire, 30000); return; }
 
   autoContinue.pending = null;
   save();
-  log('INFO', `auto-continue: resuming session ${runtime.activeSessionId} (attempt ${pending.attempts})`);
-  broadcast({ type: 'auto_continue_resuming', attempts: pending.attempts });
+  log('INFO', `auto-continue: resuming session ${sessionId} (attempt ${pending.attempts})`);
+  broadcast({ type: 'auto_continue_resuming', attempts: pending.attempts, sessionId });
 
   // Headless run: a fake never-open socket, so send() no-ops and it is not in
   // `connections`. Its user message still broadcasts to real tabs, and any
   // permission prompt it raises goes to the shared pendingPermissions map
   // (module-level, not per-connection), answerable from whichever tab connects.
   runQuery({ readyState: 3 }, {
+    sessionId,
     text: AUTO_CONTINUE_PROMPT,
     permissionMode: pending.permissionMode,
     model: pending.model,
@@ -133,7 +151,7 @@ function fire() {
 /** Turning the toggle on while a limit is still in force schedules *that*
  *  resume, not just the next one — which is the point of offering the switch at
  *  the moment you find out you have been cut off. */
-export function setEnabled(enabled) {
+export function setEnabled(enabled, sessionId) {
   autoContinue.enabled = !!enabled;
   save();
   log('INFO', `auto-continue ${autoContinue.enabled ? 'enabled' : 'disabled'}`);
@@ -141,10 +159,10 @@ export function setEnabled(enabled) {
 
   if (!autoContinue.enabled) return cancel('disabled');
 
-  const offer = liveLimitOffer();
-  if (offer && isSubscriptionAuth() && !autoContinue.pending && !runtime.activeQuery) {
+  const offer = liveLimitOffer(sessionId);
+  if (offer && isSubscriptionAuth() && !autoContinue.pending && !getRun(offer.sessionId)) {
     autoContinue.offer = null;
-    broadcast({ type: 'limit_offer_cleared' });
+    broadcast({ type: 'limit_offer_cleared', sessionId: offer.sessionId });
     schedule(offer);
   }
 }
@@ -155,7 +173,7 @@ export function setEnabled(enabled) {
  * enough to schedule one if the user turns the toggle on after reading the
  * notice.
  */
-export function handleLimitHit(limitHit, { model, effort, permissionMode, autoAttempts }) {
+export function handleLimitHit(limitHit, { sessionId, model, effort, permissionMode, autoAttempts }) {
   const supported = isSubscriptionAuth();
   const willResume = autoContinue.enabled && supported && autoAttempts < AUTO_CONTINUE_MAX_ATTEMPTS;
 
@@ -165,18 +183,20 @@ export function handleLimitHit(limitHit, { model, effort, permissionMode, autoAt
     rateLimitType: limitHit.rateLimitType,
     scheduled: willResume,
     supported,
+    sessionId,
   });
 
   if (autoContinue.enabled && supported) {
     const attempts = autoAttempts + 1;
     if (attempts > AUTO_CONTINUE_MAX_ATTEMPTS) {
       log('WARN', `auto-continue: still limited after ${AUTO_CONTINUE_MAX_ATTEMPTS} attempts — giving up`);
-      broadcast({ type: 'auto_continue_gaveup', attempts: AUTO_CONTINUE_MAX_ATTEMPTS });
+      broadcast({ type: 'auto_continue_gaveup', attempts: AUTO_CONTINUE_MAX_ATTEMPTS, sessionId });
       autoContinue.pending = null;
       save();
     } else {
-      clearLimitOffer('scheduled');
+      clearLimitOffer('scheduled', sessionId);
       schedule({
+        sessionId,
         resetsAt: limitHit.resetsAt,
         rateLimitType: limitHit.rateLimitType,
         model: model || null,
@@ -196,10 +216,10 @@ export function handleLimitHit(limitHit, { model, effort, permissionMode, autoAt
     effort: effort || null,
     permissionMode,
     attempts: autoAttempts + 1,
-    sessionId: runtime.activeSessionId,
+    sessionId,
   };
   save();
-  broadcast({ type: 'limit_offer', resetsAt: limitHit.resetsAt, rateLimitType: limitHit.rateLimitType, supported });
+  broadcast({ type: 'limit_offer', resetsAt: limitHit.resetsAt, rateLimitType: limitHit.rateLimitType, supported, sessionId });
 }
 
 /**
@@ -208,7 +228,7 @@ export function handleLimitHit(limitHit, { model, effort, permissionMode, autoAt
  */
 export function rearmOnBoot() {
   if (!autoContinue.pending) return;
-  if (autoContinue.enabled && isSubscriptionAuth() && runtime.activeSessionId &&
+  if (autoContinue.enabled && isSubscriptionAuth() &&
       autoContinue.pending.attempts <= AUTO_CONTINUE_MAX_ATTEMPTS) {
     schedule(autoContinue.pending);
   } else {

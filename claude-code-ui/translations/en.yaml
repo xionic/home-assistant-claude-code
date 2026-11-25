@@ -9,6 +9,11 @@ configuration:
     description: >-
       How tool use is approved in new chats (Ask, Plan, Auto, Accept edits, or
       Bypass). You can still change it per-chat.
+  max_concurrent_chats:
+    name: Maximum chats running at once
+    description: >-
+      How many chats may be working at the same time. Each running chat is its
+      own Claude Code process and uses memory, so lower this on a small device.
   ha_smart_context:
     name: Home Assistant smart context
     description: >-

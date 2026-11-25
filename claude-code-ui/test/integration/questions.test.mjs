@@ -122,6 +122,9 @@ describe('answering a question in one tab', () => {
     const b = await h.connect();
     await Promise.all([a.waitFor('history'), b.waitFor('history')]);
     a.send({ type: 'prompt', text: 'which room?', permissionMode: 'ask' });
+    // `b` opens the chat `a` just started, and so sees its question.
+    const { id } = await a.waitFor('session');
+    b.send({ type: 'session_switch', id });
     const dialog = await b.waitFor('user_dialog');
     a.send({ type: 'user_dialog_response', id: dialog.id, result: { answers: { Room: 'Hall' } } });
     const cancelled = await b.waitFor('user_dialog_cancelled');

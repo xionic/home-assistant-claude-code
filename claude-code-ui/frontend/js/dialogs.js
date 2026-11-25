@@ -301,6 +301,20 @@ export function skipDialog() {
   dropDialog(dialogBuild.id);
 }
 
+// This tab is now looking at a different chat: whatever was waiting belonged to
+// the one it left. The server replays the new chat's pending prompts right behind
+// the history, so nothing is lost by clearing here.
+export function resetPending() {
+  pendingPerms.clear();
+  pendingPerm = null;
+  permOverlay.classList.add('hidden');
+  pendingDialogs.clear();
+  dismissedDialogs.clear();
+  dialogBuild = null;
+  dialogOverlay.classList.add('hidden');
+  refreshQuestionStrip();
+}
+
 // The request is gone — answered, skipped, or cancelled by the server.
 export function dropDialog(id) {
   pendingDialogs.delete(id);

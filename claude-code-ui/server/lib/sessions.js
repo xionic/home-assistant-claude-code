@@ -4,7 +4,7 @@
  * Multi-session browsing is built on the canonical JSONL transcripts at
  * ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl — the same files the CLI
  * writes, so a session started here can be picked up there and vice versa. The
- * only thing this app keeps of its own is a pointer to the active session.
+ * only thing this app keeps of its own is a pointer to the chat last viewed.
  */
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'fs';
 import path from 'path';
@@ -18,18 +18,18 @@ export function sessionFile(id) {
 export function loadActive() {
   try {
     if (existsSync(ACTIVE_FILE)) {
-      runtime.activeSessionId = JSON.parse(readFileSync(ACTIVE_FILE, 'utf8')).sessionId || null;
+      runtime.lastViewedSessionId = JSON.parse(readFileSync(ACTIVE_FILE, 'utf8')).sessionId || null;
     }
   } catch (e) { console.warn('Could not load active session:', e.message); }
   // A pointer to a session that no longer exists would replay an empty chat for
   // ever, so drop it.
-  if (runtime.activeSessionId && !existsSync(sessionFile(runtime.activeSessionId))) {
-    runtime.activeSessionId = null;
+  if (runtime.lastViewedSessionId && !existsSync(sessionFile(runtime.lastViewedSessionId))) {
+    runtime.lastViewedSessionId = null;
   }
 }
 
 export function saveActive() {
-  try { writeFileSync(ACTIVE_FILE, JSON.stringify({ sessionId: runtime.activeSessionId })); }
+  try { writeFileSync(ACTIVE_FILE, JSON.stringify({ sessionId: runtime.lastViewedSessionId })); }
   catch (e) { console.warn('Could not save active session:', e.message); }
 }
 

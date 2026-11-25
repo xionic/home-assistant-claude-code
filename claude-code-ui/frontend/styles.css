@@ -164,6 +164,13 @@ body {
 }
 .icon-btn:hover  { color: var(--text); background: var(--surface-2); }
 .icon-btn.active { color: var(--accent); background: var(--surface-2); }
+/* Another chat is working (blue) or needs you (amber) */
+#sessions-btn { position: relative; }
+#sessions-btn.others-busy::after, #sessions-btn.others-waiting::after {
+  content: ''; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%;
+}
+#sessions-btn.others-busy::after { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+#sessions-btn.others-waiting::after { background: #d9a94a; }
 
 /* ── Settings panel ── */
 .settings-panel {
@@ -295,6 +302,18 @@ body {
 }
 .session-item.active .session-title { color: #9ec5f0; }
 .session-time { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+/* A chat that is working, finishing background work, or waiting on an answer
+   while another is on screen. */
+.session-state {
+  display: inline-block; margin-top: 3px; padding: 1px 7px; border-radius: 9px;
+  font-size: 10.5px; font-weight: 600; letter-spacing: 0.02em;
+}
+.session-state.running, .session-state.background {
+  color: var(--accent); background: rgba(107,159,212,.14);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+.session-state.waiting { color: #d9a94a; background: rgba(217,169,74,.16); }
 
 .session-del {
   flex-shrink: 0; background: none; border: none;

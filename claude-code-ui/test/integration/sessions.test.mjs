@@ -61,14 +61,24 @@ describe('the session list', () => {
     assert.equal(row.title, 'Check the thermostat schedule');
   });
 
-  test('switching loads that transcript and tells every tab', async () => {
+  test('switching loads that transcript for that tab only', async () => {
     const a = await h.connect();
     const b = await h.connect();
     await Promise.all([a.waitFor('history'), b.waitFor('history')]);
+    const histories = b.all('history').length;
     a.send({ type: 'session_switch', id: 'two' });
 
-    const hist = await b.waitFor((m) => m.type === 'history' && m.items.some((i) => i.text === 'Tidy the dashboard'));
+    const hist = await a.waitFor((m) => m.type === 'history' && m.items.some((i) => i.text === 'Tidy the dashboard'));
     assert.equal(hist.running, false);
+    assert.equal(hist.sessionId, 'two');
+
+    // A tab is its own to move: `b` was not dragged along.
+    const lists = b.all('sessions').length;
+    b.send({ type: 'sessions_list' });
+    const list = await b.waitFor((m) => m.type === 'sessions' && b.all('sessions').length > lists);
+    assert.notEqual(list.activeId, 'two');
+    assert.equal(b.all('history').length, histories);
+    // ...but a tab opened later starts on the chat last looked at anywhere.
     assert.equal(h.readData('active-session.json').sessionId, 'two');
   });
 

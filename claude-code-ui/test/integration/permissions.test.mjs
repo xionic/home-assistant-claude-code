@@ -232,7 +232,7 @@ describe('the browser going away mid-prompt', () => {
   });
 });
 
-describe('two tabs open on the same prompt', () => {
+describe('two tabs open on the same chat', () => {
   let h;
   before(async () => {
     h = await startServer({ scenario: { runs: [{ steps: [{ tool: bashTool() }] }] } });
@@ -244,9 +244,12 @@ describe('two tabs open on the same prompt', () => {
     const b = await h.connect();
     await Promise.all([a.waitFor('history'), b.waitFor('history')]);
     a.send({ type: 'prompt', text: 'do it', permissionMode: 'ask' });
+    // Each tab picks its own chat: `b` opens the one `a` just started.
+    const { id } = await a.waitFor('session');
+    b.send({ type: 'session_switch', id });
 
     const req = await a.waitFor('permission_request');
-    await b.waitFor('permission_request');   // broadcast, not sent only to `a`
+    await b.waitFor('permission_request');   // sent to every tab on the chat, not only to `a`
 
     a.send({ type: 'permission_response', id: req.id, decision: 'allow' });
     const resolved = await b.waitFor('permission_resolved');

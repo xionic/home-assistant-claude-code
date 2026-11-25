@@ -28,7 +28,9 @@ import { MCP_FREE_SETTINGS } from './mcp.js';
 import { isSubscriptionAuth } from './auth.js';
 import { parseSession, listSessions, sessionTitle, saveActive } from './sessions.js';
 import { ADDON_CONFIGS_HOOKS } from './permissions.js';
-import { runQuery, abortActive } from './run-query.js';
+import { randomUUID } from 'crypto';
+import { runQuery } from './run-query.js';
+import { abortAll } from './runs.js';
 import { requireHaAdmin } from './ha-auth.js';
 import * as autoContinue from './auto-continue.js';
 
@@ -154,13 +156,14 @@ export function registerDiagRoutes(app) {
     const sim = req.query.simulate;
     if (sim != null) {
       if (!isSubscriptionAuth()) return res.json({ error: 'not subscription auth' });
-      if (!runtime.activeSessionId) return res.json({ error: 'no active session to resume' });
+      if (!runtime.lastViewedSessionId) return res.json({ error: 'no active session to resume' });
       const secs = Math.max(1, parseInt(sim, 10) || 5);
       autoContinue.autoContinue.enabled = true;
       autoContinue.save();
       autoContinue.schedule({
         resetsAt: Math.floor(Date.now() / 1000) + secs,
         rateLimitType: 'five_hour',
+        sessionId: runtime.lastViewedSessionId,
         model: null, effort: null, permissionMode: 'bypass', attempts: 1,
       });
     }
@@ -169,21 +172,21 @@ export function registerDiagRoutes(app) {
       pending: autoContinue.autoContinue.pending,
       timerArmed: autoContinue.isTimerArmed(),
       subscription: isSubscriptionAuth(),
-      activeSessionId: runtime.activeSessionId,
+      activeSessionId: runtime.lastViewedSessionId,
     });
   });
 
   // The active session: resume id and parsed transcript length. ?clear=1 clears it.
   app.get('/diag/conv', (req, res) => {
     if (req.query.clear) {
-      abortActive();
-      runtime.activeSessionId = null;
+      abortAll();
+      runtime.lastViewedSessionId = null;
       saveActive();
       broadcast({ type: 'cleared' });
     }
-    const items = parseSession(runtime.activeSessionId);
+    const items = parseSession(runtime.lastViewedSessionId);
     res.json({
-      activeSessionId: runtime.activeSessionId,
+      activeSessionId: runtime.lastViewedSessionId,
       count: items.length,
       last: items.slice(-8),
       sessionCount: listSessions().length,
@@ -194,9 +197,13 @@ export function registerDiagRoutes(app) {
   app.get('/diag/feed', async (req, res) => {
     const q = (req.query.q || 'Say hello in three words.').toString();
     const headlessWs = { readyState: 3 };   // never open, never in `connections`
-    await runQuery(headlessWs, { text: q, permissionMode: 'auto' });
-    const items = parseSession(runtime.activeSessionId);
-    res.json({ activeSessionId: runtime.activeSessionId, count: items.length, last: items.slice(-6) });
+    // Continues the chat last viewed, or starts one.
+    const isNew = !runtime.lastViewedSessionId;
+    const sessionId = runtime.lastViewedSessionId || randomUUID();
+    await runQuery(headlessWs, { sessionId, isNew, text: q, permissionMode: 'auto' });
+    if (isNew) { runtime.lastViewedSessionId = sessionId; saveActive(); }
+    const items = parseSession(sessionId);
+    res.json({ activeSessionId: sessionId, count: items.length, last: items.slice(-6) });
   });
 
   // Search every stored session for a term, returning readable snippets.
@@ -253,7 +260,7 @@ export function registerDiagRoutes(app) {
       const needle = req.query.find.toString().toLowerCase();
       sessions = sessions.filter((s) => s.title.toLowerCase().includes(needle));
     }
-    res.json({ store: STORE_DIR, active: runtime.activeSessionId, sessions });
+    res.json({ store: STORE_DIR, active: runtime.lastViewedSessionId, sessions });
   });
 
   // The raw on-disk store, for verifying where transcripts actually live.

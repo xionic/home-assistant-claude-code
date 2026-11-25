@@ -350,7 +350,7 @@ describe('leaving a chat while Claude is still working', { skip }, () => {
         'bbbbbbbb-0000-0000-0000-000000000002': [userLine('the boiler again')],
       },
     });
-    // A second socket, so "nothing was sent" is asserted against the server's
+    // A second socket, so "nothing was stopped" is asserted against the server's
     // own broadcasts rather than against the DOM of the tab under test.
     spy = await h.connect();
     await spy.waitFor('history');
@@ -371,71 +371,48 @@ describe('leaving a chat while Claude is still working', { skip }, () => {
     await new Promise((r) => setTimeout(r, 250));
   };
 
-  test('clicking another chat asks first, and sends nothing yet', async () => {
-    const before = spy.all('history').length;
+  test('the running chat is marked in the list', async () => {
     await openPanel();
-    await page.click('.session-item');
-    await page.waitForSelector('#confirm-overlay:not(.hidden)', { timeout: 5000 });
-
-    assert.match(await page.$eval('#confirm-title', (el) => el.textContent), /still working/i);
-    await new Promise((r) => setTimeout(r, 200));
-    assert.equal(spy.all('history').length, before,
-      'the switch was sent before the user had answered');
+    const marked = await page.$$eval('.session-item.is-running .session-state',
+      (els) => els.map((e) => e.textContent));
+    assert.deepEqual(marked, ['working']);
+    await page.click('#sessions-btn');   // close again
   });
 
-  test('staying here leaves the panel open and the turn running', async () => {
-    await page.click('#confirm-no');
-    await page.waitForSelector('#confirm-overlay.hidden', { timeout: 5000 });
+  test('switching to another chat asks nothing and stops nothing', async () => {
+    await openPanel();
+    // The running chat is first (newest); pick one of the others.
+    await page.click('.session-item:not(.is-running)');
+    await page.waitForSelector('#sessions-panel.hidden', { timeout: 5000 });
 
-    assert.equal(await page.$eval('#sessions-panel', (el) => el.classList.contains('hidden')), false,
-      'cancelling closed the panel, so the user cannot pick a different chat');
-    assert.equal(await page.$eval('#send-btn', (el) => el.classList.contains('stop')), true,
-      'the turn stopped anyway');
+    assert.equal(await page.$eval('#confirm-overlay', (el) => el.classList.contains('hidden')), true,
+      'a confirmation appeared — nothing is lost by leaving');
+    await page.waitForFunction(
+      () => !document.getElementById('send-btn').classList.contains('stop'), { timeout: 5000 });
+    assert.equal(spy.all('aborted').length, 0, 'switching aborted the run');
   });
 
-  test('Escape and a click on the backdrop both mean stay', async () => {
-    const before = spy.all('history').length;
-
-    await page.click('.session-item');
-    await page.waitForSelector('#confirm-overlay:not(.hidden)', { timeout: 5000 });
-    await page.keyboard.press('Escape');
-    await page.waitForSelector('#confirm-overlay.hidden', { timeout: 5000 });
-
-    await page.click('.session-item');
-    await page.waitForSelector('#confirm-overlay:not(.hidden)', { timeout: 5000 });
-    // The backdrop is the overlay itself; click a corner well clear of the card.
-    await page.mouse.click(8, 8);
-    await page.waitForSelector('#confirm-overlay.hidden', { timeout: 5000 });
-
-    assert.equal(spy.all('history').length, before,
-      'dismissing the warning switched chats anyway');
+  test('a dot on the Sessions button says another chat is working', async () => {
+    await page.waitForSelector('#sessions-btn.others-busy', { timeout: 5000 });
   });
 
-  test('the new-chat button asks too, and /new cannot get round it', async () => {
+  test('the new-chat button and /new do not ask either', async () => {
     await page.click('#new-session-btn');
-    await page.waitForSelector('#confirm-overlay:not(.hidden)', { timeout: 5000 });
-    assert.match(await page.$eval('#confirm-yes', (el) => el.textContent), /new chat/i);
-    await page.click('#confirm-no');
-    await page.waitForSelector('#confirm-overlay.hidden', { timeout: 5000 });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await page.$eval('#confirm-overlay', (el) => el.classList.contains('hidden')), true);
 
-    const before = spy.all('cleared').length;
     await page.type('#prompt-input', '/new');
     await page.keyboard.press('Enter');
-    await page.waitForSelector('#confirm-overlay:not(.hidden)', { timeout: 5000 });
-    await page.click('#confirm-no');
-    await page.waitForSelector('#confirm-overlay.hidden', { timeout: 5000 });
-    assert.equal(spy.all('cleared').length, before, '/new started a new chat without asking');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await page.$eval('#confirm-overlay', (el) => el.classList.contains('hidden')), true);
+    assert.equal(spy.all('aborted').length, 0);
   });
 
-  test('going ahead switches, and the panel closes', async () => {
-    const before = spy.all('history').length;
+  test('going back finds the chat still running', async () => {
     await openPanel();
-    await page.click('.session-item');
-    await page.waitForSelector('#confirm-overlay:not(.hidden)', { timeout: 5000 });
-    await page.click('#confirm-yes');
-
-    await spy.waitFor((m) => m.type === 'history' && spy.all('history').length > before);
-    await page.waitForSelector('#sessions-panel.hidden', { timeout: 5000 });
+    await page.click('.session-item.is-running');
+    await page.waitForFunction(
+      () => document.getElementById('send-btn').classList.contains('stop'), { timeout: 5000 });
   });
 
   test('with a clean console', () => assert.deepEqual(errors, []));
@@ -454,21 +431,22 @@ describe('leaving a chat when nothing is running', { skip }, () => {
   after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
 
   test('switches straight away — the guard must not become a nag', async () => {
-    const before = spy.all('history').length;
     await page.click('#sessions-btn');
     await page.waitForSelector('#sessions-panel:not(.hidden) .session-item', { timeout: 5000 });
     await new Promise((r) => setTimeout(r, 250));
     await page.click('.session-item');
 
-    await spy.waitFor((m) => m.type === 'history' && spy.all('history').length > before);
+    // The tab itself moved — not the spy, whose view is its own.
+    await page.waitForFunction(
+      () => document.getElementById('messages')?.textContent.includes('an old conversation'), { timeout: 5000 });
     assert.equal(await page.$eval('#confirm-overlay', (el) => el.classList.contains('hidden')), true,
       'an idle app asked before switching');
   });
 
   test('and a new chat starts without asking', async () => {
-    const before = spy.all('cleared').length;
     await page.click('#new-session-btn');
-    await spy.waitFor((m) => m.type === 'cleared' && spy.all('cleared').length > before);
+    await page.waitForFunction(
+      () => !document.getElementById('messages')?.textContent.includes('an old conversation'), { timeout: 5000 });
     assert.equal(await page.$eval('#confirm-overlay', (el) => el.classList.contains('hidden')), true);
   });
 

@@ -2,9 +2,10 @@
  * One turn: build the SDK options, run the query, and map its events onto the
  * wire protocol the browser speaks.
  *
- * The run is owned by the app, not by the socket that started it. Its
- * AbortController is module-level, so navigating away mid-response does not
- * cancel it, and every event is broadcast rather than replied to.
+ * The run is owned by the app, not by the socket that started it. It lives in
+ * the registry in runs.js (one per chat, so several chats can work at once), so
+ * navigating away — or switching to another chat — does not cancel it, and every
+ * event goes to the tabs viewing that chat rather than being replied to.
  *
  * The prompt is a streamed AsyncIterable (`input-channel.js`), not a plain
  * string — confirmed live: a string prompt makes the SDK close the CLI's
@@ -20,12 +21,14 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import {
   WORK_DIR, PLUGINS, EFFORT_LEVELS, DEFAULT_PERMISSION_MODE, STALL_WARN_MS, STALL_CHECK_MS,
+  MAX_CONCURRENT_CHATS,
 } from './config.js';
 import { log, vlog } from './log.js';
 import { runtime } from './state.js';
-import { connections, send, broadcast } from './broadcast.js';
+import { send, broadcast, toSession } from './broadcast.js';
+import { runs, staleSessions, getRun, runningCount, abortRun, rekey, chatLabel, sessionsChanged } from './runs.js';
 import { isAuthError, isSubscriptionAuth } from './auth.js';
-import { listSessions, saveActive, isQuestionAnswer, parseTaskNotification, truncateOutput } from './sessions.js';
+import { saveActive, sessionTitle, isQuestionAnswer, parseTaskNotification, truncateOutput } from './sessions.js';
 import { hooksFor, makeCanUseTool } from './permissions.js';
 import { askQuestion } from './dialogs.js';
 import { refreshHaLinks } from './ha-links.js';
@@ -42,53 +45,78 @@ import * as autoContinue from './auto-continue.js';
 // runPhase below) and instead logs an occasional heartbeat.
 const BACKGROUND_HEARTBEAT_TICKS = Math.max(1, Math.round(300000 / STALL_CHECK_MS)); // ~5 min
 
-export function abortActive() {
-  if (runtime.activeQuery) { runtime.activeQuery.abort(); runtime.activeQuery = null; }
-  // Clear this eagerly too (not just in the run's own `finally`), so a prompt
-  // arriving in the gap between abort() and that cleanup cannot be pushed into
-  // a channel whose run is already being torn down.
-  if (runtime.activeRun) { runtime.activeRun.channel.close(); runtime.activeRun = null; }
-  if (runtime.backgroundTasks.size) {
-    runtime.backgroundTasks = new Map();
-    broadcast({ type: 'background_tasks', tasks: [] });
-  }
-}
+const clip = (text) => {
+  const t = String(text).replace(/\s+/g, ' ').trim();
+  return t.length > 80 ? t.slice(0, 80) + '…' : t;
+};
 
-export async function runQuery(ws, { text, permissionMode, model, effort, autoAttempts = 0 }) {
+/**
+ * Run one turn in the chat `sessionId`. `isNew` means the caller just minted the
+ * id for a chat that does not exist yet: the SDK is told to use it
+ * (`options.sessionId`) instead of resuming, so the run can be registered — and
+ * the tabs pointed at it — before the first event arrives.
+ *
+ * Resolves with 'refused' when every slot (MAX_CONCURRENT_CHATS) is taken.
+ */
+export async function runQuery(ws, { sessionId, isNew = false, text, permissionMode, model, effort, autoAttempts = 0 }) {
+  const existing = getRun(sessionId);
+
   // The previous turn already reported its `result`, but a background task it
   // spawned (a subagent, a backgrounded shell command) is still running. Push
   // the new message into that SAME still-open run instead of aborting it below
   // — aborting would kill the background work, which is the bug this exists to
   // avoid. (autoAttempts !== 0 is a headless auto-continue resume, which always
   // starts its own run.)
-  if (autoAttempts === 0 && runtime.activeRun?.phase === 'background') {
-    for (const c of connections) if (c !== ws) send(c, { type: 'user', text });
-    runtime.activeRun.channel.push(text);
-    log('INFO', `prompt queued into backgrounded run (waiting on ${runtime.backgroundTasks.size} task(s)): promptLen=${text.length}`);
-    if (model && model !== runtime.activeRun.model) {
-      runtime.activeRun.model = model;
-      runtime.activeRun.q.setModel(model).catch((e) => log('WARN', `setModel on backgrounded run failed: ${e?.message || e}`));
+  if (autoAttempts === 0 && existing?.phase === 'background') {
+    toSession(sessionId, { type: 'user', text }, ws);
+    existing.channel.push(text);
+    log('INFO', `prompt queued into backgrounded run (waiting on ${existing.backgroundTasks.size} task(s)): promptLen=${text.length}`);
+    if (model && model !== existing.model) {
+      existing.model = model;
+      existing.q.setModel(model).catch((e) => log('WARN', `setModel on backgrounded run failed: ${e?.message || e}`));
     }
     // Mode changes for ask/acceptEdits/bypass/plan are already picked up live by
-    // makeCanUseTool reading runtime.activePermMode at call time; a run that
-    // started in 'auto' can't be live-switched regardless of this path.
-    if (permissionMode) runtime.activePermMode = permissionMode;
+    // makeCanUseTool reading run.permMode at call time; a run that started in
+    // 'auto' can't be live-switched regardless of this path.
+    if (permissionMode) existing.permMode = permissionMode;
     return;
   }
 
-  abortActive();
+  if (existing) {
+    abortRun(sessionId);
+  } else if (runningCount() >= MAX_CONCURRENT_CHATS) {
+    const n = runningCount();
+    log('WARN', `prompt refused: ${n} chat(s) already running (limit ${MAX_CONCURRENT_CHATS})`);
+    send(ws, {
+      type: 'run_refused', sessionId,
+      message: `${n} chat${n === 1 ? ' is' : 's are'} already running — the limit is ${MAX_CONCURRENT_CHATS}. ` +
+        'Wait for one to finish or stop one, then send this again.',
+    });
+    return 'refused';
+  }
 
   // A run that is not itself the auto-continue firing supersedes any scheduled
   // resume — the user has taken over. (fire() clears `pending` before calling in
   // here, so this is a no-op for that path.)
   if (autoAttempts === 0) {
-    if (autoContinue.autoContinue.pending) autoContinue.cancel('superseded-by-prompt');
-    autoContinue.clearLimitOffer('superseded-by-prompt');
+    if (autoContinue.autoContinue.pending) autoContinue.cancel('superseded-by-prompt', sessionId);
+    autoContinue.clearLimitOffer('superseded-by-prompt', sessionId);
   }
 
   const abortController = new AbortController();
-  runtime.activeQuery = abortController;
   const startedAt = Date.now();
+  // Everything that used to be a process-wide singleton, for this chat alone.
+  // `q` is filled in once the query exists; `phase`/`permMode`/`backgroundTasks`
+  // change over the run's life and are read live by other modules.
+  const run = {
+    sessionId, abortController, channel: null, q: null, phase: 'turn',
+    title: (isNew ? null : sessionTitle(sessionId)) || clip(text),
+    model, effort, permMode: permissionMode || DEFAULT_PERMISSION_MODE,
+    backgroundTasks: new Map(), ctxUsage: null, startedAt,
+  };
+  /** An event about this chat, to the tabs viewing it. Reads run.sessionId live
+   *  so it follows a rekey. */
+  const emit = (msg) => toSession(run.sessionId, msg);
 
   // Set if a 5-hour usage-limit rejection stops this run. Trusted over anything
   // that follows it — see the note by the 'result' handler.
@@ -97,9 +125,10 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
   // an answered question has to be told apart from a real failure.
   const liveToolNames = new Map();
 
-  // Show the user's message on other clients (the sender rendered it locally,
-  // and the SDK persists it to the session store, so nothing is recorded here).
-  for (const c of connections) if (c !== ws) send(c, { type: 'user', text });
+  // Show the user's message on the other tabs viewing this chat (the sender
+  // rendered it locally, and the SDK persists it to the session store, so
+  // nothing is recorded here).
+  toSession(sessionId, { type: 'user', text }, ws);
 
   // The CLI only sends `session_state_changed` (idle / running / requires_action)
   // when asked — it is the SDK's own "the turn is over" signal, which is what the
@@ -113,19 +142,17 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
   // model default applies.
   if (effort && EFFORT_LEVELS.has(effort)) opts.effort = effort;
 
-  runtime.activePermMode = permissionMode || DEFAULT_PERMISSION_MODE;
-
-  const hooks = hooksFor(runtime.activePermMode);
+  const hooks = hooksFor(run.permMode, sessionId);
   if (hooks) opts.hooks = hooks;
 
-  if (runtime.activePermMode === 'auto') {
+  if (run.permMode === 'auto') {
     // A model classifier approves or denies each tool — no prompts, no canUseTool.
     opts.permissionMode = 'auto';
   } else {
     // 'plan' is SDK-native (read-only, produces a plan) but still routes through
     // canUseTool so the ExitPlanMode approval surfaces as a normal prompt.
-    if (runtime.activePermMode === 'plan') opts.permissionMode = 'plan';
-    opts.canUseTool = makeCanUseTool();
+    if (run.permMode === 'plan') opts.permissionMode = 'plan';
+    opts.canUseTool = makeCanUseTool(run);
   }
 
   // AskUserQuestion is intercepted before it runs (canUseTool, or the PreToolUse
@@ -140,24 +167,26 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
   opts.toolConfig = { askUserQuestion: { previewFormat: 'html' } };
   opts.onUserDialog = (request, { signal }) => {
     log('INFO', `onUserDialog: ${request.dialogKind}`);
-    return askQuestion(request.payload || {}, signal)
+    return askQuestion(request.payload || {}, signal, run.sessionId)
       .then((answer) => (answer ? { behavior: 'completed', result: answer } : { behavior: 'cancelled' }));
   };
 
-  const resuming = !!runtime.activeSessionId;
-  if (resuming) opts.resume = runtime.activeSessionId;
+  const resuming = !isNew;
+  if (isNew) opts.sessionId = sessionId;
+  else opts.resume = sessionId;
 
   /** Cache-inclusive context usage, pushed to every client after each result. */
   const reportContextUsage = async (q) => {
     try {
       const u = await q.getContextUsage();
-      broadcast({
+      run.ctxUsage = {
         type: 'context_usage',
         totalTokens: u.totalTokens,
         maxTokens: u.maxTokens,
         autoCompactThreshold: u.autoCompactThreshold,
         autoCompactEnabled: u.isAutoCompactEnabled,
-      });
+      };
+      emit(run.ctxUsage);
       const limit = (u.isAutoCompactEnabled && u.autoCompactThreshold) || u.maxTokens;
       const pct = limit ? Math.round((u.totalTokens / limit) * 100) : 0;
       const detail = `context ${u.totalTokens}/${limit} tokens (${pct}%)` +
@@ -184,14 +213,16 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
     } catch (e) { vlog(`supportedModels failed: ${e?.message || e}`); }
   };
 
-  log('INFO', `query start: mode=${runtime.activePermMode} effort=${opts.effort || 'default'} ` +
-    `model=${model || 'default'} resume=${resuming} promptLen=${text.length}`);
+  log('INFO', `query start: mode=${run.permMode} effort=${opts.effort || 'default'} ` +
+    `model=${model || 'default'} resume=${resuming} session=${sessionId} running=${runningCount() + 1} promptLen=${text.length}`);
 
   // Streamed input — see the file header. Kept open until every background
   // task this run spawns has finished (maybeEndRun below), not just until the
   // foreground turn's own `result`.
   const channel = makeInputChannel(text);
-  runtime.activeRun = { channel, q: null, phase: 'turn', model, effort, permissionMode: runtime.activePermMode };
+  run.channel = channel;
+  runs.set(sessionId, run);
+  sessionsChanged();
 
   // Background tasks spawned by this run (subagents, backgrounded shell
   // commands). `background_tasks_changed` is the authoritative membership
@@ -209,23 +240,24 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
     const next = new Map();
     for (const t of (tasks || [])) {
       if (t.ambient) continue;
-      const prev = runtime.backgroundTasks.get(t.task_id);
+      const prev = run.backgroundTasks.get(t.task_id);
       next.set(t.task_id, {
         id: t.task_id, description: t.description, type: t.task_type,
         lastTool: prev?.lastTool, summary: prev?.summary,
       });
     }
-    runtime.backgroundTasks = next;
-    broadcast({ type: 'background_tasks', tasks: [...next.values()] });
+    run.backgroundTasks = next;
+    emit({ type: 'background_tasks', tasks: [...next.values()] });
+    sessionsChanged();
     maybeEndRun();
   };
 
   const updateBackgroundTaskProgress = (event) => {
-    const t = runtime.backgroundTasks.get(event.task_id);
+    const t = run.backgroundTasks.get(event.task_id);
     if (!t) return;
     if (event.last_tool_name !== undefined) t.lastTool = event.last_tool_name;
     if (event.summary !== undefined) t.summary = event.summary;
-    broadcast({ type: 'background_tasks', tasks: [...runtime.backgroundTasks.values()] });
+    emit({ type: 'background_tasks', tasks: [...run.backgroundTasks.values()] });
   };
 
   /** Once the foreground turn has reported `result` AND no background task is
@@ -233,12 +265,12 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
    *  genuinely over. */
   function maybeEndRun() {
     if (!resultSeen) return;
-    if (runtime.backgroundTasks.size > 0) {
+    if (run.backgroundTasks.size > 0) {
       if (runPhase !== 'background') {
         runPhase = 'background';
-        if (runtime.activeRun) runtime.activeRun.phase = 'background';
-        log('INFO', `turn finished; waiting on ${runtime.backgroundTasks.size} background task(s): ` +
-          [...runtime.backgroundTasks.values()].map((t) => t.description).join(', '));
+        run.phase = 'background';
+        log('INFO', `turn finished; waiting on ${run.backgroundTasks.size} background task(s): ` +
+          [...run.backgroundTasks.values()].map((t) => t.description).join(', '));
       }
       return;
     }
@@ -258,7 +290,7 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
     if (runPhase === 'background') {
       backgroundHeartbeatTicks += 1;
       if (backgroundHeartbeatTicks % BACKGROUND_HEARTBEAT_TICKS === 0) {
-        vlog(`still waiting on ${runtime.backgroundTasks.size} background task(s)`);
+        vlog(`still waiting on ${run.backgroundTasks.size} background task(s)`);
       }
       return;
     }
@@ -271,16 +303,24 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
   let q;
   try {
     q = query({ prompt: channel.iterable, options: opts });
-    runtime.activeRun.q = q;
+    run.q = q;
     for await (const event of q) {
       lastEventAt = Date.now();
       lastEventKind = event.type === 'system' ? `system/${event.subtype}` : event.type;
 
       if (event.type === 'system' && event.subtype === 'init') {
-        runtime.activeSessionId = event.session_id;
-        saveActive();
-        broadcast({ type: 'session', id: event.session_id });
-        if (event.model) broadcast({ type: 'model', model: event.model });
+        if (event.session_id && event.session_id !== run.sessionId) {
+          // The SDK filed the chat under a different id than the one asked for
+          // (it ignored options.sessionId). Follow it: move the run, and point
+          // the tabs viewing it, so nothing is left watching an id with no run.
+          log('WARN', `SDK reported session ${event.session_id}, expected ${run.sessionId} — re-filing the run`);
+          const wasViewed = runtime.lastViewedSessionId === run.sessionId;
+          rekey(run, event.session_id);
+          if (wasViewed) { runtime.lastViewedSessionId = event.session_id; saveActive(); }
+        }
+        emit({ type: 'session', id: run.sessionId });
+        if (event.model) emit({ type: 'model', model: event.model });
+        sessionsChanged();   // the transcript exists now
         // Terminal-only commands (/exit, /statusline …) are dropped here rather
         // than in the browser, so there is one place that knows this is a
         // remote UI — see slash-commands.js.
@@ -297,14 +337,14 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
       } else if (event.type === 'system' && event.subtype === 'compact_boundary') {
         const m = event.compact_metadata || {};
         log('INFO', `compaction (${m.trigger || 'manual'}): ${m.pre_tokens || '?'} → ${m.post_tokens || '?'} tokens`);
-        broadcast({ type: 'compacted', trigger: m.trigger, preTokens: m.pre_tokens, postTokens: m.post_tokens });
+        emit({ type: 'compacted', trigger: m.trigger, preTokens: m.pre_tokens, postTokens: m.post_tokens });
         await reportContextUsage(q);
 
       } else if (event.type === 'system' && event.subtype === 'session_state_changed') {
         sawStateEvents = true;
         vlog(`session state: ${event.state}`);
         if (event.state === 'idle') {
-          notify('reply', { title: 'Claude finished', message: 'Your reply is ready.' });
+          notify('reply', { title: 'Claude finished', message: 'Your reply is ready.' + chatLabel(run) });
         }
 
       } else if (event.type === 'system' && event.subtype === 'background_tasks_changed') {
@@ -318,18 +358,18 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
         // finished" chip (see sessions.js lineToItems for the stored-transcript
         // equivalent). Ambient/non-transcript tasks say nothing here either.
         if (!event.ambient && !event.skip_transcript) {
-          broadcast({ type: 'task_notice', taskId: event.task_id, status: event.status, summary: event.summary });
+          emit({ type: 'task_notice', taskId: event.task_id, status: event.status, summary: event.summary });
         }
 
       } else if (event.type === 'assistant') {
         for (const block of (event.message?.content || [])) {
           if (block.type === 'text' && block.text) {
             vlog(`text: ${block.text.length} chars`);
-            broadcast({ type: 'text', text: block.text });
+            emit({ type: 'text', text: block.text });
           } else if (block.type === 'tool_use') {
             vlog(`tool_use: ${block.name}`);
             liveToolNames.set(block.id, block.name);
-            broadcast({ type: 'tool_use', id: block.id, name: block.name, input: block.input });
+            emit({ type: 'tool_use', id: block.id, name: block.name, input: block.input });
           }
         }
 
@@ -343,10 +383,10 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
         if (originKind === 'task-notification') {
           const notificationText = typeof content === 'string' ? content : '';
           const n = parseTaskNotification(notificationText) || {};
-          broadcast({ type: 'task_notice', taskId: n.taskId || null,
+          emit({ type: 'task_notice', taskId: n.taskId || null,
             status: n.status || 'completed', summary: n.summary || 'Background task finished' });
         } else if (originKind === 'peer' && typeof event.origin.body === 'string') {
-          broadcast({ type: 'agent_report', from: event.origin.name || event.origin.from || 'background agent',
+          emit({ type: 'agent_report', from: event.origin.name || event.origin.from || 'background agent',
             text: event.origin.body });
         } else if (Array.isArray(content)) {
           for (const block of content) {
@@ -361,7 +401,7 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
             // rendered as one — see isQuestionAnswer().
             const answered = isQuestionAnswer(liveToolNames.get(block.tool_use_id), !!block.is_error, raw);
             liveToolNames.delete(block.tool_use_id);
-            broadcast({ type: 'tool_result', id: block.tool_use_id, output: truncateOutput(raw),
+            emit({ type: 'tool_result', id: block.tool_use_id, output: truncateOutput(raw),
               isError: !!block.is_error && !answered, answered });
           }
         }
@@ -372,7 +412,7 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
         const info = event.rate_limit_info || {};
         vlog(`rate_limit: status=${info.status} type=${info.rateLimitType} ` +
           `resetsAt=${info.resetsAt || 'n/a'} util=${info.utilization ?? 'n/a'}`);
-        broadcast({ type: 'rate_limit', status: info.status, rateLimitType: info.rateLimitType,
+        emit({ type: 'rate_limit', status: info.status, rateLimitType: info.rateLimitType,
           resetsAt: info.resetsAt, utilization: info.utilization });
         if (info.status === 'rejected' && info.rateLimitType === 'five_hour' && info.resetsAt) {
           limitHit = { resetsAt: info.resetsAt, rateLimitType: info.rateLimitType };
@@ -391,7 +431,7 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
         const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
         log('INFO', `result: ${event.subtype} in ${secs}s, ${event.num_turns} turns, ` +
           `$${(event.total_cost_usd || 0).toFixed(4)}`);
-        broadcast({
+        emit({
           type: 'result',
           success: event.subtype === 'success',
           cost: event.total_cost_usd,
@@ -400,7 +440,7 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
           outputTokens: event.usage?.output_tokens ?? 0,
           cacheReadTokens: event.usage?.cache_read_input_tokens ?? 0,
           cacheWriteTokens: event.usage?.cache_creation_input_tokens ?? 0,
-          background: runtime.backgroundTasks.size > 0,
+          background: run.backgroundTasks.size > 0,
         });
         await reportContextUsage(q);
         // A single streamed query can legitimately emit more than one `result`
@@ -430,37 +470,37 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
           log('WARN', 'query failed on authentication — prompting re-login');
           broadcast({ type: 'auth_expired', subscription: isSubscriptionAuth() });
         } else if (resuming) {
-          // A genuinely stale resume id — drop it so the next prompt starts
-          // fresh. (A limit-hit session is not stale, and must keep its id: it is
-          // exactly what auto-continue resumes from.)
-          runtime.activeSessionId = null;
-          saveActive();
+          // A genuinely stale resume id — mark it so the next prompt in this
+          // chat starts fresh. (A limit-hit session is not stale, and must keep
+          // its id: it is exactly what auto-continue resumes from.)
+          staleSessions.add(run.sessionId);
         }
-        broadcast({ type: 'error', message });
+        emit({ type: 'error', message });
         failed = true;
-        notify('stopped', { title: 'Claude stopped', message: message.slice(0, 200) });
+        notify('stopped', { title: 'Claude stopped', message: message.slice(0, 200) + chatLabel(run) });
       }
     }
   } finally {
     clearInterval(watchdog);
     channel.close();   // idempotent — tidy up on an error/abort path too
-    if (runtime.activeQuery === abortController) runtime.activeQuery = null;
-    if (runtime.activeRun && runtime.activeRun.q === q) runtime.activeRun = null;
-    if (runtime.backgroundTasks.size) {
-      runtime.backgroundTasks = new Map();
-      broadcast({ type: 'background_tasks', tasks: [] });
+    // Only forget the run if it is still this one — a prompt that superseded it
+    // has already registered its own under the same id.
+    if (runs.get(run.sessionId) === run) runs.delete(run.sessionId);
+    if (run.backgroundTasks.size) {
+      run.backgroundTasks = new Map();
+      emit({ type: 'background_tasks', tasks: [] });
     }
     if (abortController.signal.aborted) {
       log('INFO', `query aborted by user after ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
-      broadcast({ type: 'aborted' });
+      emit({ type: 'aborted' });
     }
 
     if (!sawStateEvents && !failed && !limitHit && !abortController.signal.aborted && resultSeen) {
-      notify('reply', { title: 'Claude finished', message: 'Your reply is ready.' });
+      notify('reply', { title: 'Claude finished', message: 'Your reply is ready.' + chatLabel(run) });
     }
 
     // The new or updated session (and its title) should appear in the list.
-    broadcast({ type: 'sessions', sessions: listSessions(), activeId: runtime.activeSessionId });
+    sessionsChanged();
 
     // Anything the run just created — a new automation, a new entity — should be
     // linkable in the reply that announces it.
@@ -468,8 +508,9 @@ export async function runQuery(ws, { text, permissionMode, model, effort, autoAt
       broadcast({ type: 'ha_links', entities: runtime.haLinks.entities, automations: runtime.haLinks.automations }));
 
     if (limitHit && !abortController.signal.aborted) {
-      notify('stopped', { title: 'Claude hit the usage limit', message: 'The 5-hour limit was reached.' });
+      notify('stopped', { title: 'Claude hit the usage limit', message: 'The 5-hour limit was reached.' + chatLabel(run) });
       autoContinue.handleLimitHit(limitHit, {
+        sessionId: run.sessionId,
         model, effort,
         permissionMode: permissionMode || DEFAULT_PERMISSION_MODE,
         autoAttempts,

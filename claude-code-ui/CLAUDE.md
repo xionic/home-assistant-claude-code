@@ -40,14 +40,15 @@ loads the persisted state, and listens. Everything with behaviour lives in
 |---|---|
 | `config.js` | every environment variable and derived path |
 | `state.js` | the mutable values that span the process (`runtime`) |
-| `broadcast.js` | connected sockets, `send()` / `broadcast()` |
+| `runs.js` | the runs in flight, one per chat (`runs`), the cap check, `abortRun()`, and the "sessions list changed" signal |
+| `broadcast.js` | connected sockets, `send()` / `broadcast()` (everyone) / `toSession()` (the tabs viewing one chat) |
 | `auth.js` | credentials, auth-error detection, the device-login flow |
 | `sessions.js` | Claude Code's on-disk transcript store, and reading it |
 | `dialogs.js` | AskUserQuestion interception and pending questions |
 | `permissions.js` | the `/addon_configs` guard and `canUseTool` |
 | `auto-continue.js` | scheduling and firing a resume after a usage limit |
 | `run-query.js` | one turn: SDK options in, wire events out |
-| `ws-protocol.js` | the greeting, and a dispatch table of client messages |
+| `ws-protocol.js` | the greeting, each tab's view of its chat (`sendView`), the per-tab sessions list, and a dispatch table of client messages |
 | `diag.js` | the `/diag` routes (registered only when `debug` is on) |
 | `ha-auth.js` | the HA admin-token guard those routes sit behind |
 | `uploads.js`, `ha-links.js`, `mcp.js`, `exec.js`, `log.js` | attachments, entity link targets, MCP hygiene, shelling out, logging |
@@ -530,7 +531,47 @@ The `all_app_configs` map in `config.yaml` mounts every other app's config folde
 
 ## Conversation Persistence
 
-There is one persistent conversation (single-user app). `server/index.js` keeps a global `conversation = { sessionId, transcript }` saved to `/data/conversation.json` (debounced), so the chat survives browser reconnects and app / HA restarts until the user hits **New chat** (`new_session` → `clearConversation` + broadcast `cleared`). On connect the server replays `{ type: 'history', items, running }`; the client rebuilds the DOM via `renderHistory`. Queries run on a module-level `activeQuery` AbortController — **not** tied to a connection — so navigating away mid-response doesn't cancel it (the run keeps recording, and `ws.close` no longer aborts). `sessionId` is used for SDK `resume`; a stale id is dropped on error so the next prompt starts fresh while keeping the visual transcript.
+**Chats are Claude Code's own sessions, and several can run at once.** The
+transcripts live in the CLI's store (`sessions.js` reads them); the app keeps
+only a pointer, `runtime.lastViewedSessionId` (`/data/active-session.json`) —
+**what a newly connected tab opens on**, nothing more.
+
+- **Each tab views its own chat** (`ws.viewSessionId`). Switching chats or
+  starting a new one moves *that tab only* and **stops nothing** — the run
+  belongs to its chat and carries on, whichever tab (or none) is looking.
+  `toSession(sessionId, msg)` sends an event only to tabs viewing that chat and
+  tags it with `sessionId`; only genuinely global things (model catalog, sign-in,
+  settings, `ha_links`) use `broadcast()`. The client drops a scoped event whose
+  `sessionId` is not the one it shows (`SESSION_SCOPED` in `connection.js`), so
+  an event in flight across a switch cannot land in the wrong transcript.
+- **`runs.js` is the registry** — `runs: sessionId → Run`, where a Run carries
+  what used to be process-wide singletons: abort handle, input channel, SDK query,
+  `phase`, `permMode`, `backgroundTasks`, cached context usage. `runQuery` takes a
+  `sessionId`; the prompt handler supplies it from the tab's view.
+- **A new chat is named before it starts**: with no chat in view (or a stale one),
+  the prompt handler mints a UUID and `runQuery` passes it as `options.sessionId`
+  (not `resume`), so the run is registered — and the tab told via `session` —
+  before the SDK's first event. If an SDK ever files it under another id, the
+  `init` handler logs a WARN and `rekey()`s the run and its viewers.
+- **The cap.** `max_concurrent_chats` (app option, default 3, 1–10 →
+  `MAX_CONCURRENT_CHATS`): each running chat is its own Claude Code process. A
+  prompt that would start a run past it is answered with `run_refused` and starts
+  nothing; a prompt into a chat that already has a run replaces that run, as before.
+  A run in its background phase still counts.
+- **The sessions list is per tab** (`activeId` is that tab's view) and each row
+  carries `running` / `background` / `waiting` (a permission prompt or question is
+  pending). A run whose transcript does not exist yet gets a synthetic row. It is
+  re-sent to every tab whenever `sessionsChanged()` fires (run start/end, init,
+  background tasks, a prompt raised or answered). The UI marks rows, and puts a dot
+  on the Sessions button when a chat *other than the one on screen* is working
+  (blue) or needs you (amber).
+- **Stop, mode changes and auto-continue act on the viewed chat.** `abort` and
+  `set_perm_mode` apply to `getRun(ws.viewSessionId)`.
+- A stale resume id (a non-auth, non-limit failure while resuming) goes in
+  `staleSessions`; the next prompt in that chat starts fresh.
+- On connect, `sendView()` replays `{ type: 'history', sessionId, items, running }`
+  plus that chat's background tasks, context usage, pending questions/permission
+  prompts and auto-continue state — never another chat's.
 
 ## Permission Modes
 
@@ -564,11 +605,11 @@ until nothing is left running fixes it for every mode (ask/acceptEdits/plan/
 bypass go through `canUseTool`; `auto` goes through the PreToolUse hook — both
 need the same open channel).
 
-- **Run phase.** `runtime.activeRun = {channel, q, phase, …}`: `phase` is
+- **Run phase.** Each chat's Run (`runs.js`) is `{channel, q, phase, …}`: `phase` is
   `'turn'` while the model is actively responding, `'background'` once that
   turn's own `result` has arrived but a task it spawned is still live. The
   channel only closes (`maybeEndRun()` in `run-query.js`) once `resultSeen` **and**
-  `runtime.backgroundTasks` is empty — a single streamed query can legitimately
+  the run's `backgroundTasks` is empty — a single streamed query can legitimately
   emit more than one `result`, one per follow-up turn, which is expected and not
   treated as a fresh prompt.
 - **Task tracking.** `system/background_tasks_changed` is the authoritative
@@ -580,8 +621,9 @@ need the same open channel).
 - **A prompt arriving while `phase === 'background'`** is pushed into the same
   still-open channel (`runQuery` in `run-query.js`) rather than aborting it —
   aborting would kill the background task, which is the bug this exists to
-  avoid. `abortActive()` (Stop, new chat, session switch) still ends it, closing
-  the channel and clearing `runtime.backgroundTasks`.
+  avoid. `abortRun(sessionId)` (Stop, deleting the chat) still ends it, closing
+  the channel and clearing the run's `backgroundTasks`. Switching to another chat
+  or starting a new one no longer ends anything.
 - **The stall watchdog is exempt in the background phase** — that silence is
   expected, not a stall — and logs an occasional heartbeat (~5 min) instead.
   `STALL_WARN_MS`/`STALL_CHECK_MS` (`config.js`) are overridable so a test can
@@ -638,8 +680,8 @@ When a **claude.ai subscription** hits its **5-hour** usage limit mid-run, the S
 - **State is server-owned**, persisted to `/data/auto-continue.json` as `{ enabled, pending }`. The toggle is *not* localStorage (the resume must fire with **no browser open**). `enabled` is the user toggle; `pending` is a scheduled resume `{ resetsAt, rateLimitType, model, effort, permissionMode, attempts }`.
 - **Survives restarts.** On boot, `loadAutoContinue()` + a re-arm block reschedule a saved `pending` (fires ~immediately if `resetsAt` already elapsed during downtime). `setTimeout`'s ~24.8-day ceiling covers a 5-hour wait.
 - **Loop safety.** `attempts` is capped at `AUTO_CONTINUE_MAX_ATTEMPTS` (3): if a resume is immediately re-limited it backs off and eventually gives up (`auto_continue_gaveup`).
-- **The resume** is a headless `runQuery` (a fake `{ readyState: 3 }` socket) with a short "continue where you left off" prompt, reusing the interrupted run's model/effort/permission mode. If that run needs a **permission prompt**, it is broadcast to whatever's connected — and now **waits** even if nothing is, exactly like a question, rather than denying to end the run cleanly (see `pendingPermissions` under Interactive Tools above). An unattended resume can therefore sit waiting on an unanswered prompt until someone opens the app. A manual prompt / new chat / session switch supersedes a pending resume (`cancelAutoContinue`).
-- **When it's off, the limit is still surfaced.** `autoContinue.offer` (persisted alongside `enabled`/`pending`) records a limit that stopped a run while nothing could be scheduled. The client shows the reset time and a **Resume automatically** button; pressing it just sends `set_auto_continue`, and the server schedules *that* offer rather than only affecting the next limit. An offer is dropped on a new prompt / new session / session switch, or once `resetsAt` is more than `LIMIT_OFFER_GRACE_MS` past (`liveLimitOffer()`).
+- **The resume** is a headless `runQuery` (a fake `{ readyState: 3 }` socket) with a short "continue where you left off" prompt, reusing the interrupted run's model/effort/permission mode. If that run needs a **permission prompt**, it is broadcast to whatever's connected — and now **waits** even if nothing is, exactly like a question, rather than denying to end the run cleanly (see `pendingPermissions` under Interactive Tools above). An unattended resume can therefore sit waiting on an unanswered prompt until someone opens the app. The pending resume records the chat that hit the limit (`pending.sessionId`) and `fire()` resumes *that* chat whichever one is on screen (retrying in 30 s while it has a run or the cap is full). Only a prompt **in that chat**, or deleting it, supersedes it — switching or starting a new chat leaves it alone.
+- **When it's off, the limit is still surfaced.** `autoContinue.offer` (persisted alongside `enabled`/`pending`) records a limit that stopped a run while nothing could be scheduled. The client shows the reset time and a **Resume automatically** button; pressing it just sends `set_auto_continue`, and the server schedules *that* offer rather than only affecting the next limit. An offer is tied to its chat (`offer.sessionId`) and shown only on tabs viewing it; it is dropped on a new prompt in that chat, when it is deleted, or once `resetsAt` is more than `LIMIT_OFFER_GRACE_MS` past (`liveLimitOffer()`).
 - **Wire protocol:** server→client `auto_continue_pending` (banner + countdown), `auto_continue_resuming`, `auto_continue_cancelled`, `auto_continue_gaveup`, `auto_continue_state`, `limit_notice` (the in-transcript note at the point the run stopped), `limit_offer` / `limit_offer_cleared`, plus raw `rate_limit`; client→server `set_auto_continue`, `cancel_auto_continue`. Connect `config` carries `autoContinue` + `autoContinueSupported`, and replays `auto_continue_pending` or `limit_offer`.
 - **Testing without a real limit:** `GET /diag/autocontinue?simulate=<seconds>` (debug option on) arms a resume that fires after N seconds against the active session, exercising the full schedule→resume path.
 - **A rejection can still throw, and the throw lies.** Confirmed live: `rate_limit_event(status:'rejected')` fires (setting `limitHit`) — then the query still emits a `'result'` event claiming `subtype:'success'` (cost $0, 1 turn) — then the async generator *throws*, landing in the `catch` block with `err.message` like `"Claude Code returned an error result: You've hit your session limit · resets 1am (Europe/London)"`. None of that later noise is trustworthy: `limitHit`, set from the real `rate_limit_event`, is. So once `limitHit` is set for a run, the `'result'` handler no longer touches an `endedSuccessfully` flag (removed — a `'success'` subtype can't override a rejection that already happened), and the `catch` block skips both the generic `error` broadcast (the `finally` block's `limit_notice` already explains it) **and** the stale-resume-id drop (`resuming` branch) — that drop used to fire here every time, silently swapping `activeSessionId` to `null` so the *next* prompt started a brand-new session instead of resuming the interrupted one. Nothing was actually lost (the old transcript is still on disk, just no longer `activeSessionId`, findable in the session list), but it read as if the conversation had vanished.
@@ -677,7 +719,7 @@ Reported symptom: a response stops coming, then resumes minutes later (not a tru
 - **Frontend**: the Working indicator shows **elapsed seconds** (restarts each quiet stretch) and the context indicator turns amber→red with a `/compact` nudge as the window fills.
 - **/compact echo**: slash-command runs are recorded in the transcript as user messages wrapped in `<command-name>…`/`<local-command-stdout>…`. `isCommandEcho()` in `lineToItems` filters them so `/compact` doesn't pollute the chat.
 
-**Live mid-prompt switching:** ask/acceptEdits/bypass all route through a single `canUseTool` that reads the module-level `activePermMode` at call time, so changing the dropdown mid-run takes effect immediately (the client sends `set_perm_mode`). Switching to bypass/acceptEdits also auto-resolves any pending permission prompt (server emits `permission_resolved` so the UI dismisses the card). **Caveat:** `auto` is SDK-native with no `canUseTool`, so a run *started* in auto can't be live-switched — the change applies to the next prompt. `canUseTool` is also not invoked for external MCP server tools (none are configured now).
+**Live mid-prompt switching:** ask/acceptEdits/bypass all route through a single `canUseTool` that reads the run's own `permMode` (`makeCanUseTool(run)`) at call time, so changing the dropdown mid-run takes effect immediately (the client sends `set_perm_mode`). Switching to bypass/acceptEdits also auto-resolves any pending permission prompt (server emits `permission_resolved` so the UI dismisses the card). **Caveat:** `auto` is SDK-native with no `canUseTool`, so a run *started* in auto can't be live-switched — the change applies to the next prompt. `canUseTool` is also not invoked for external MCP server tools (none are configured now).
 
 ## Interactive Tools & Context Usage
 
@@ -685,7 +727,7 @@ Reported symptom: a response stops coming, then resumes minutes later (not a tru
   - `canUseTool` short-circuits `AskUserQuestion`, emits the existing `user_dialog` message, and turns the answer into a **`deny` whose message is the user's answer** — `canUseTool` has no "succeeded with this result" shape, and a denial's message is what reaches the model as the tool result. See `formatQuestionDenial()`.
   - `auto` mode has no `canUseTool`, so there the same interception runs as a **PreToolUse hook** (`askQuestionHook`), registered only for `auto` and scoped to `matcher: 'AskUserQuestion'` — every other tool call in `auto` mode skips it rather than round-tripping through it for nothing. `hooksFor(mode)` composes it with the (unmatched, sees every call) `/addon_configs` guard.
   - Because the answer arrives as `is_error: true`, both the live stream and `parseSession` correlate `tool_use` id → tool name and flag it `answered` so the UI renders it as an answer, not a failure (`isQuestionAnswer()`).
-  - Pending questions live in a **module-level** `pendingDialogs` map, not per-connection, and **wait indefinitely** — a tab disconnecting (backgrounded app, phone asleep, closed browser) does *not* cancel one, however long it's been. A question belongs to the run, not to the socket that happened to be open when it was asked: any tab can answer it, and one that connects later — in ten minutes or tomorrow — is shown every entry still in `pendingDialogs` and can answer it then. The only things that end the wait are an actual answer, Skip, or the run itself ending (the tool call's own abort signal — Stop, a new prompt, a session switch). This used to auto-cancel on the last disconnect on the theory that nobody would come back; a phone backgrounding its browser drops the WebSocket routinely, so that read as the question silently vanishing while you were away. **Permission prompts now get the same treatment.** `permissions.js`'s `pendingPermissions` is module-level too — a prompt is `broadcast()` to every connected tab (not just the one that triggered it), replayed to a tab that connects afterwards (`greet()`), and answerable from any of them; answering on one dismisses it on the rest via `permission_resolved`. It is **not** denied just because nobody is connected at the moment it's raised (including a headless auto-continue resume with no browser open) — it waits, exactly like a question. Only an abort (Stop, a new prompt, a session switch, or the run itself ending) ends it. **More than one can be pending at once** — a main agent and a background subagent can each have a tool call waiting on an answer simultaneously (see Background Tasks above). The frontend (`dialogs.js`) queues them in `pendingPerms`: `showPermissionPrompt` only opens a card when none is already showing, `closePermission(id)` removes whichever one just resolved — even if it was never shown, because it was answered elsewhere before its turn came — and opens the next queued one, and `laterPermission` sets aside only the one on screen, never jumping the queue. The strip's count (`refreshQuestionStrip`) reflects every pending one, shown or not.
+  - Pending questions live in a **module-level** `pendingDialogs` map, not per-connection (each entry carries its `sessionId`, and is sent only to tabs viewing that chat — as is a permission prompt; a tab on another chat sees the chat flagged `waiting` in the list instead and is replayed the prompt when it opens it), and **wait indefinitely** — a tab disconnecting (backgrounded app, phone asleep, closed browser) does *not* cancel one, however long it's been. A question belongs to the run, not to the socket that happened to be open when it was asked: any tab can answer it, and one that connects later — in ten minutes or tomorrow — is shown every entry still in `pendingDialogs` and can answer it then. The only things that end the wait are an actual answer, Skip, or the run itself ending (the tool call's own abort signal — Stop, a new prompt, a session switch). This used to auto-cancel on the last disconnect on the theory that nobody would come back; a phone backgrounding its browser drops the WebSocket routinely, so that read as the question silently vanishing while you were away. **Permission prompts now get the same treatment.** `permissions.js`'s `pendingPermissions` is module-level too — a prompt is `broadcast()` to every connected tab (not just the one that triggered it), replayed to a tab that connects afterwards (`greet()`), and answerable from any of them; answering on one dismisses it on the rest via `permission_resolved`. It is **not** denied just because nobody is connected at the moment it's raised (including a headless auto-continue resume with no browser open) — it waits, exactly like a question. Only an abort (Stop, a new prompt, a session switch, or the run itself ending) ends it. **More than one can be pending at once** — a main agent and a background subagent can each have a tool call waiting on an answer simultaneously (see Background Tasks above). The frontend (`dialogs.js`) queues them in `pendingPerms`: `showPermissionPrompt` only opens a card when none is already showing, `closePermission(id)` removes whichever one just resolved — even if it was never shown, because it was answered elsewhere before its turn came — and opens the next queued one, and `laterPermission` sets aside only the one on screen, never jumping the queue. The strip's count (`refreshQuestionStrip`) reflects every pending one, shown or not.
   - `onUserDialog` + `supportedDialogKinds` + `toolConfig` are still registered — the documented contract, harmless, and it feeds the same map should a future CLI build start using it. If it ever does, remove the by-hand path rather than leaving the two racing.
 - **Questions and permission prompts can be set aside.** ✕ (or a backdrop tap) hides the card without answering; the request stays pending server-side and `#question-strip` above the composer is the way back. A dismissed question is not re-opened by the reconnect replay.
 - **Context indicator** uses `query.getContextUsage()` (cache-inclusive `totalTokens` / `maxTokens` / `autoCompactThreshold` / `isAutoCompactEnabled`), broadcast as `context_usage` after each result and after compaction. The frontend shows tokens and **% toward auto-compaction**. The old input+output math undercounted because it ignored `cache_read_input_tokens`.

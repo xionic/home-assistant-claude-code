@@ -71,6 +71,7 @@ function describeOptions(options = {}) {
     effort: options.effort ?? null,
     permissionMode: options.permissionMode ?? null,
     resume: options.resume ?? null,
+    sessionId: options.sessionId ?? null,
     hasCanUseTool: typeof options.canUseTool === 'function',
     preToolUseHooks: (options.hooks?.PreToolUse || []).reduce((n, m) => n + (m.hooks?.length || 0), 0),
     supportedDialogKinds: options.supportedDialogKinds ?? null,
@@ -161,8 +162,9 @@ export function query({ prompt, options = {} }) {
   const run = scenario.runs?.[runIndex] || { steps: [{ text: 'ok' }] };
   runIndex += 1;
 
-  // Resuming keeps the session id; a fresh run mints one, as the CLI does.
-  const sessionId = options.resume || `stub-session-${++sessionCounter}`;
+  // Resuming keeps the session id; a chat the host named (options.sessionId) uses
+  // that; otherwise a fresh run mints one, as the CLI does.
+  const sessionId = options.resume || options.sessionId || `stub-session-${++sessionCounter}`;
 
   let contextUsage = {
     totalTokens: 1000, maxTokens: 200000,

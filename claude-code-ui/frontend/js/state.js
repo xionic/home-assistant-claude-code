@@ -22,9 +22,11 @@ export const S = {
   /** Session usage totals for /usage, accumulated from result events. */
   usage: { messages: 0, turns: 0, cost: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
 
-  /** Multi-session state, sourced from Claude Code's on-disk store via the server. */
+  /** Multi-session state, sourced from Claude Code's on-disk store via the server.
+   *  `viewSessionId` is the chat THIS tab is showing — each tab picks its own, and
+   *  chats keep running while it looks at another. */
   sessions: [],
-  activeSessionId: null,
+  viewSessionId: null,
 
   /** Home Assistant link targets, refreshed by the server after every run. */
   haEntities: new Set(),

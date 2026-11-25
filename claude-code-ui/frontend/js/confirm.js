@@ -4,9 +4,8 @@
  *
  * Distinct from the permission card and the question dialog it shares markup
  * with: those relay something Claude asked and send an answer back over the
- * socket. This one has no protocol behind it. It exists because `session_switch`
- * and `new_session` both abort the running turn on the server, and doing that
- * without saying so is indistinguishable from the app losing the reply.
+ * socket. This one has no protocol behind it. It exists for the actions that
+ * cannot be taken back, such as deleting a conversation.
  *
  * A native confirm() would do the job, but it renders as a system alert inside
  * the Home Assistant companion app's WebView, where it reads as coming from
@@ -65,14 +64,4 @@ export function confirmAction({ title, body, confirm, cancel = 'Cancel', danger 
   confirmNo.focus();   // Enter keeps things as they are
 
   return new Promise((resolve) => { resolveCurrent = resolve; });
-}
-
-/** The warning shared by every route that abandons a turn in progress. */
-export function confirmInterrupt({ body, confirm }) {
-  return confirmAction({
-    title: 'Claude is still working',
-    body,
-    confirm,
-    cancel: 'Stay here',
-  });
 }

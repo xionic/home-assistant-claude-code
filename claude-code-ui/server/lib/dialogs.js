@@ -14,14 +14,15 @@
  * verified live: the model reads it as the answer and carries on normally.
  *
  * Pending questions are module-level, not per-connection: a question belongs to
- * the run, so any tab may answer it and a tab that connects later is shown the
- * one still waiting.
+ * the run (and so to its chat), so any tab viewing that chat may answer it and a
+ * tab that opens the chat later is shown the one still waiting.
  */
 import { randomUUID } from 'crypto';
-import { broadcast } from './broadcast.js';
+import { toSession } from './broadcast.js';
 import { notify, clearAttention } from './notify.js';
+import { getRun, chatLabel, sessionsChanged } from './runs.js';
 
-export const pendingDialogs = new Map();   // id → { payload, resolve }
+export const pendingDialogs = new Map();   // id → { payload, resolve, sessionId }
 
 export function formatQuestionDenial(toolInput, result) {
   if (!result || !result.answers) {
@@ -50,21 +51,24 @@ export function formatQuestionDenial(toolInput, result) {
  * was the instant it was asked. The only things that end the wait are an answer,
  * Skip, or the run itself ending.
  */
-export function askQuestion(toolInput, signal) {
+export function askQuestion(toolInput, signal, sessionId) {
   return new Promise((resolve) => {
     const id = randomUUID();
-    pendingDialogs.set(id, { payload: toolInput, resolve });
-    broadcast({ type: 'user_dialog', id, dialogKind: 'askUserQuestion', payload: toolInput });
+    pendingDialogs.set(id, { payload: toolInput, resolve, sessionId });
+    toSession(sessionId, { type: 'user_dialog', id, dialogKind: 'askUserQuestion', payload: toolInput });
+    sessionsChanged();
     notify('question', {
       title: 'Claude has a question',
-      message: toolInput?.questions?.[0]?.question || toolInput?.questions?.[0]?.header || 'Waiting for your answer',
+      message: (toolInput?.questions?.[0]?.question || toolInput?.questions?.[0]?.header || 'Waiting for your answer') +
+        chatLabel(getRun(sessionId)),
     });
     signal?.addEventListener('abort', () => {
       if (pendingDialogs.delete(id)) {
         // Without telling the clients, the question would sit on screen as
         // still-waiting after Stop had already ended the turn.
-        broadcast({ type: 'user_dialog_cancelled', id });
+        toSession(sessionId, { type: 'user_dialog_cancelled', id });
         if (!pendingDialogs.size) clearAttention();
+        sessionsChanged();
         resolve(null);
       }
     }, { once: true });
@@ -76,8 +80,9 @@ export function answerDialog(id, result) {
   const entry = pendingDialogs.get(id);
   if (!entry) return false;
   pendingDialogs.delete(id);
-  broadcast({ type: 'user_dialog_cancelled', id });   // close it on every other tab
+  toSession(entry.sessionId, { type: 'user_dialog_cancelled', id });   // close it on every other tab
   if (!pendingDialogs.size) clearAttention();
+  sessionsChanged();
   entry.resolve(result || null);
   return true;
 }
@@ -87,10 +92,10 @@ export function answerDialog(id, result) {
  * interception happens as a PreToolUse hook — which runs in every mode and
  * short-circuits the tool before it executes.
  */
-export async function askQuestionHook(input, _toolUseID, options) {
+export async function askQuestionHook(input, _toolUseID, options, sessionId) {
   if (input?.tool_name !== 'AskUserQuestion') return { continue: true };
   const toolInput = input.tool_input || {};
-  const answer = await askQuestion(toolInput, options?.signal);
+  const answer = await askQuestion(toolInput, options?.signal, sessionId);
   const denial = formatQuestionDenial(toolInput, answer);
   return {
     continue: true,

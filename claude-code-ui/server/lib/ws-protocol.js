@@ -5,6 +5,7 @@
  * The inbound half is a dispatch table rather than a chain of `else if`s, so the
  * set of messages the client may send is a list you can read.
  */
+import { randomUUID } from 'crypto';
 import { DEFAULT_PERMISSION_MODE } from './config.js';
 import { log } from './log.js';
 import { runtime } from './state.js';
@@ -16,7 +17,8 @@ import { listSessions, parseSession, deleteSession, saveActive } from './session
 import { pendingDialogs, answerDialog } from './dialogs.js';
 import { pendingPermissions, resolvePermission, resolvePromptsAllowedBy } from './permissions.js';
 import { saveAttachments, describeAttachments } from './uploads.js';
-import { runQuery, abortActive } from './run-query.js';
+import { runQuery } from './run-query.js';
+import { runs, staleSessions, getRun, abortRun, onSessionsChanged } from './runs.js';
 import * as autoContinue from './auto-continue.js';
 import * as notifier from './notify.js';
 
@@ -39,52 +41,109 @@ function greet(ws) {
   send(ws, { type: 'slash_commands', commands: runtime.cachedSlashCommands });
   send(ws, { type: 'models', models: runtime.cachedModels });
   send(ws, { type: 'ha_links', entities: runtime.haLinks.entities, automations: runtime.haLinks.automations });
-  send(ws, { type: 'sessions', sessions: listSessions(), activeId: runtime.activeSessionId });
+  sendSessions(ws);
+  sendView(ws);
+}
+
+/**
+ * The chat this tab is showing: its transcript, whether it is running, and
+ * everything that belongs to that run and was raised while this tab was elsewhere
+ * (background tasks, a pending question or permission prompt, a scheduled
+ * resume). Sent on connect and again on every switch — a tab that is viewing a
+ * different chat is told nothing about this one until it opens it.
+ */
+function sendView(ws) {
+  const id = ws.viewSessionId;
+  const run = getRun(id);
   send(ws, {
     type: 'history',
-    items: parseSession(runtime.activeSessionId),
-    running: !!runtime.activeQuery,
+    sessionId: id,
+    items: parseSession(id),
+    running: !!run,
     // The foreground turn is done but a background task it spawned (a
     // subagent, a backgrounded shell command) is still running — distinct from
     // `running` so the UI can show "finishing up in the background" rather
     // than either idle or the ordinary thinking indicator.
-    background: runtime.backgroundTasks.size > 0,
+    background: !!run && run.backgroundTasks.size > 0,
   });
-  if (runtime.backgroundTasks.size) {
-    send(ws, { type: 'background_tasks', tasks: [...runtime.backgroundTasks.values()] });
+  if (run?.backgroundTasks.size) {
+    send(ws, { type: 'background_tasks', sessionId: id, tasks: [...run.backgroundTasks.values()] });
   }
+  if (run?.ctxUsage) send(ws, { ...run.ctxUsage, sessionId: id });
 
   // Replay a scheduled resume so a reconnecting tab shows the countdown, or —
-  // when nothing is scheduled — the standing offer to turn one on.
+  // when nothing is scheduled — the standing offer to turn one on. Only for the
+  // chat that hit the limit.
   const pending = autoContinue.autoContinue.pending;
-  const offer = autoContinue.liveLimitOffer();
-  if (pending) {
-    send(ws, { type: 'auto_continue_pending', resetsAt: pending.resetsAt,
+  const offer = autoContinue.liveLimitOffer(id);
+  if (pending && (!pending.sessionId || pending.sessionId === id)) {
+    send(ws, { type: 'auto_continue_pending', sessionId: id, resetsAt: pending.resetsAt,
       rateLimitType: pending.rateLimitType, attempts: pending.attempts });
   } else if (offer) {
-    send(ws, { type: 'limit_offer', resetsAt: offer.resetsAt,
+    send(ws, { type: 'limit_offer', sessionId: id, resetsAt: offer.resetsAt,
       rateLimitType: offer.rateLimitType, supported: isSubscriptionAuth() });
   }
 
   // A question Claude asked while this tab was away belongs to the run, not to
   // the socket that happened to be open — so it is still waiting, and this is
   // what shows it rather than leaving the turn silently paused.
-  for (const [id, d] of pendingDialogs) {
-    send(ws, { type: 'user_dialog', id, dialogKind: 'askUserQuestion', payload: d.payload });
+  for (const [pid, d] of pendingDialogs) {
+    if (d.sessionId !== id) continue;
+    send(ws, { type: 'user_dialog', sessionId: id, id: pid, dialogKind: 'askUserQuestion', payload: d.payload });
   }
 
   // Likewise a permission prompt: it belongs to the run, not to whichever tab
   // was open when it was asked (see permissions.js's pendingPermissions).
-  for (const [, entry] of pendingPermissions) send(ws, entry.req);
+  for (const [, entry] of pendingPermissions) {
+    if (entry.sessionId === id) send(ws, entry.req);
+  }
+}
+
+/** The sessions list as one tab should see it: each chat's run state, plus the
+ *  chat that tab is on. A run whose transcript does not exist yet (a brand-new
+ *  chat mid-first-turn) gets a row of its own so it is not invisible. */
+function sessionRows() {
+  const rows = listSessions();
+  const known = new Set(rows.map((r) => r.id));
+  for (const run of runs.values()) {
+    if (!known.has(run.sessionId)) {
+      rows.unshift({ id: run.sessionId, title: run.title, updatedAt: run.startedAt });
+    }
+  }
+  const waiting = new Set([
+    ...[...pendingPermissions.values()].map((e) => e.sessionId),
+    ...[...pendingDialogs.values()].map((d) => d.sessionId),
+  ]);
+  return rows.map((r) => {
+    const run = runs.get(r.id);
+    return {
+      ...r,
+      running: !!run,
+      background: !!run && run.backgroundTasks.size > 0,
+      waiting: waiting.has(r.id),
+    };
+  });
+}
+
+function sendSessions(ws) {
+  send(ws, { type: 'sessions', sessions: sessionRows(), activeId: ws.viewSessionId || null });
+}
+
+function broadcastSessions() {
+  const rows = sessionRows();
+  for (const ws of connections) send(ws, { type: 'sessions', sessions: rows, activeId: ws.viewSessionId || null });
+}
+
+/** Point a tab at a chat (or at none), and remember it as the one new tabs open on. */
+function view(ws, id) {
+  ws.viewSessionId = id || null;
+  runtime.lastViewedSessionId = ws.viewSessionId;
+  saveActive();
 }
 
 function sendNotifyState(ws) {
   notifier.listNotifyServices().then((services) =>
     send(ws, { type: 'notify_state', ...notifier.notifySettings, services }));
-}
-
-function broadcastSessions() {
-  broadcast({ type: 'sessions', sessions: listSessions(), activeId: runtime.activeSessionId });
 }
 
 /** Everything the browser may send. One entry per message type. */
@@ -107,44 +166,55 @@ const handlers = {
       msg.text = describeAttachments(msg.text, saveAttachments(msg.attachments));
     }
     delete msg.attachments;   // do not carry the base64 payload any further
-    runQuery(ws, msg);
+
+    // The chat is whichever this tab is looking at. With none (a new chat), or
+    // one whose resume already failed, mint an id now: the SDK is told to use
+    // it, so the run is registered under it before its first event.
+    let sessionId = ws.viewSessionId;
+    let isNew = false;
+    if (!sessionId || staleSessions.has(sessionId)) {
+      staleSessions.delete(sessionId);
+      sessionId = randomUUID();
+      isNew = true;
+      view(ws, sessionId);
+      send(ws, { type: 'session', id: sessionId });
+    }
+    runQuery(ws, { ...msg, sessionId, isNew });
   },
 
-  abort() {
-    abortActive();
+  abort(ws) {
+    abortRun(ws.viewSessionId);
   },
 
-  new_session() {
-    abortActive();
-    autoContinue.cancel('new-session');
-    autoContinue.clearLimitOffer('new-session');
-    runtime.activeSessionId = null;
-    saveActive();
-    broadcast({ type: 'cleared' });
+  // Neither starting a new chat nor switching to another stops anything: a run
+  // belongs to its chat, and carries on while this tab looks elsewhere.
+  new_session(ws) {
+    view(ws, null);
+    send(ws, { type: 'cleared' });
     broadcastSessions();
   },
 
   sessions_list(ws) {
-    send(ws, { type: 'sessions', sessions: listSessions(), activeId: runtime.activeSessionId });
+    sendSessions(ws);
   },
 
-  session_switch(_ws, msg) {
-    abortActive();
-    autoContinue.cancel('session-switch');
-    autoContinue.clearLimitOffer('session-switch');
-    runtime.activeSessionId = msg.id || null;
-    saveActive();
-    broadcast({ type: 'history', items: parseSession(runtime.activeSessionId), running: false });
+  session_switch(ws, msg) {
+    view(ws, msg.id);
+    sendView(ws);
     broadcastSessions();
   },
 
   session_delete(_ws, msg) {
+    abortRun(msg.id);
+    autoContinue.cancel('session-deleted', msg.id);
+    autoContinue.clearLimitOffer('session-deleted', msg.id);
     deleteSession(msg.id);
-    if (msg.id === runtime.activeSessionId) {
-      runtime.activeSessionId = null;
-      saveActive();
-      broadcast({ type: 'cleared' });
+    for (const c of connections) {
+      if (c.viewSessionId !== msg.id) continue;
+      c.viewSessionId = null;
+      send(c, { type: 'cleared' });
     }
+    if (msg.id === runtime.lastViewedSessionId) { runtime.lastViewedSessionId = null; saveActive(); }
     broadcastSessions();
   },
 
@@ -163,20 +233,23 @@ const handlers = {
     answerDialog(msg.id, msg.result);
   },
 
-  set_perm_mode(_ws, msg) {
-    // Takes effect immediately for ask/acceptEdits/bypass, which route through
-    // canUseTool. A run started in 'auto' keeps the SDK classifier for its
-    // duration.
-    runtime.activePermMode = msg.mode;
-    resolvePromptsAllowedBy(msg.mode);
+  set_perm_mode(ws, msg) {
+    // The chat this tab is on. Takes effect immediately for ask/acceptEdits/
+    // bypass, which route through canUseTool. A run started in 'auto' keeps the
+    // SDK classifier for its duration. With nothing running there is nothing to
+    // change — the mode travels with the next prompt.
+    const run = getRun(ws.viewSessionId);
+    if (!run) return;
+    run.permMode = msg.mode;
+    resolvePromptsAllowedBy(msg.mode, run.sessionId);
   },
 
-  set_auto_continue(_ws, msg) {
-    autoContinue.setEnabled(msg.enabled);
+  set_auto_continue(ws, msg) {
+    autoContinue.setEnabled(msg.enabled, ws.viewSessionId);
   },
 
-  cancel_auto_continue() {
-    autoContinue.cancel('user');
+  cancel_auto_continue(ws) {
+    autoContinue.cancel('user', ws.viewSessionId);
   },
 
   // Whether this tab is on screen right now. The push is suppressed while any
@@ -196,8 +269,15 @@ const handlers = {
 };
 
 export function attach(wss) {
+  // A run started or ended, a chat began or stopped waiting on an answer: the
+  // list every tab shows changes with it.
+  onSessionsChanged(broadcastSessions);
+
   wss.on('connection', (ws) => {
     connections.add(ws);
+    // A new tab opens on the chat last looked at anywhere; after that it is its
+    // own to move.
+    ws.viewSessionId = runtime.lastViewedSessionId;
 
     greet(ws);
 
@@ -215,7 +295,7 @@ export function attach(wss) {
 
     ws.on('close', () => {
       connections.delete(ws);
-      // The active query is deliberately NOT aborted: it keeps running and
+      // The chat's run is deliberately NOT aborted: it keeps running and
       // persisting, so the chat is complete when the user navigates back.
       // Pending permission prompts and questions are NOT cleared here either —
       // neither is tied to a connection. A phone backgrounding its browser

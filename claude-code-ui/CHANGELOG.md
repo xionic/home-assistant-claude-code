@@ -1,4 +1,5 @@
 ## Unreleased
+- **Chats can run at the same time.** Switching to another chat, or starting a new one, no longer stops the one that's working — it carries on in the background and its reply is there when you go back. Each tab (or phone) now picks its own chat, so you can watch one on your phone while another runs on your desktop. The **Sessions** list marks chats that are working, finishing up in the background, or waiting for your answer, and the Sessions button shows a dot when a chat other than the one on screen is working or needs you. Notifications name the chat when more than one is running. Stop, and the permission-mode picker, apply to the chat you're looking at; a usage-limit auto-resume continues the chat that hit the limit even if you're on another. Each running chat is its own Claude Code process and uses memory, so there's a new **Maximum chats running at once** option (default 3) — a prompt that would go over it is refused with a message instead of being started
 - **Updated to the current Claude Code engine** (Agent SDK 0.3.330, from 0.3.302)
 
 ## 1.17.0

@@ -6,12 +6,12 @@ import { S } from './state.js';
 import { appendLimitNotice, hideAcBanner, refreshBgTasksStrip, showAcBanner } from './banners.js';
 import { clearScreen } from './commands.js';
 import { setStatus, updateSendBtn } from './composer.js';
-import { closePermission, dropDialog, showPermissionPrompt, showUserDialog } from './dialogs.js';
+import { closePermission, dropDialog, resetPending, showPermissionPrompt, showUserDialog } from './dialogs.js';
 import { autoContinueToggle, loginBtn, loginCodeForm, loginCodeInput, loginDesc, loginScreen, loginTitle, loginUrlEl, loginUrlSect, loginWaiting, modelSelect, permModeSelect, sessionsPanel, wsUrl } from './dom.js';
 import { relinkRenderedBubbles } from './links.js';
 import { announcePresence, applyNotifyState, attentionCue, showNotifyTestResult } from './notify.js';
 import { applyModelCatalog, ensureModelOption, updateCtxHint } from './model.js';
-import { renderSessions } from './sessions.js';
+import { renderSessions, updateSessionsBadge } from './sessions.js';
 import { setAutoContinueSupported } from './settings.js';
 import { hideThinking, showThinking } from './thinking.js';
 import { appendAgentReport, appendAssistantText, appendCompactedDivider, appendErrorBubble, appendInfoLine, appendResultLine, appendTaskNotice, appendToolResult, appendToolUse, appendUserBubble, endToolGroup, renderHistory } from './transcript.js';
@@ -74,10 +74,22 @@ loginCodeForm.onsubmit = (e) => {
   loginWaiting.classList.remove('hidden');
 };
 
+// Messages about one chat. Several run at once, and a tab is told only about the
+// one it is viewing — but a tab that has just switched can still have an event for
+// the chat it left in flight, and that must not land in the new one's transcript.
+const SESSION_SCOPED = new Set([
+  'text', 'tool_use', 'tool_result', 'result', 'context_usage', 'compacted', 'task_notice',
+  'agent_report', 'background_tasks', 'aborted', 'error', 'user', 'model', 'rate_limit',
+  'permission_request', 'permission_resolved', 'user_dialog', 'user_dialog_cancelled',
+  'auto_continue_pending', 'auto_continue_resuming', 'auto_continue_cancelled',
+  'auto_continue_gaveup', 'limit_notice', 'limit_offer', 'limit_offer_cleared',
+]);
+
 export function handleServerMessage(msg) {
+  if (msg.sessionId !== undefined && SESSION_SCOPED.has(msg.type) && msg.sessionId !== S.viewSessionId) return;
   switch (msg.type) {
     case 'connected': break;
-    case 'session':   break;
+    case 'session':   S.viewSessionId = msg.id || null; break;
 
     case 'config':
       // Server-provided default permission mode for new chats. The user's own
@@ -138,11 +150,17 @@ export function handleServerMessage(msg) {
 
     case 'sessions':
       S.sessions = Array.isArray(msg.sessions) ? msg.sessions : [];
-      S.activeSessionId = msg.activeId || null;
+      S.viewSessionId = msg.activeId || null;
+      updateSessionsBadge();
       if (!sessionsPanel.classList.contains('hidden')) renderSessions();
       break;
 
     case 'history':
+      // A different chat from the one on screen: what was waiting on an answer
+      // belonged to that one. (The same chat again — a reconnect — keeps it, so a
+      // question set aside stays set aside.)
+      if ((msg.sessionId || null) !== S.viewSessionId) resetPending();
+      S.viewSessionId = msg.sessionId || null;
       renderHistory(msg.items || []);
       S.isRunning = !!msg.running;
       if (S.isRunning) showThinking();
@@ -167,6 +185,8 @@ export function handleServerMessage(msg) {
       break;
 
     case 'cleared':
+      S.viewSessionId = null;
+      resetPending();
       clearScreen();
       S.isRunning = false;
       S.backgroundTasks = [];
@@ -264,6 +284,15 @@ export function handleServerMessage(msg) {
       // Answered on another tab, or the turn was stopped — either way there's
       // nothing left to answer here.
       dropDialog(msg.id);
+      break;
+
+    case 'run_refused':
+      // Every chat slot is busy — nothing was started. Say so, and give the
+      // unsent text back rather than losing it.
+      hideThinking();
+      appendErrorBubble(msg.message);
+      S.isRunning = false;
+      updateSendBtn();
       break;
 
     case 'error':

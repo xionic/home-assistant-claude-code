@@ -3,7 +3,7 @@
  */
 import { S } from './state.js';
 import { sessionsBtn, sessionsListEl, sessionsPanel } from './dom.js';
-import { confirmAction, confirmInterrupt } from './confirm.js';
+import { confirmAction } from './confirm.js';
 
 // ── Sessions ─────────────────────────────────────────────────────────────────
 export function relTime(ms) {
@@ -26,7 +26,7 @@ export function renderSessions() {
   }
   for (const s of S.sessions) {
     const item = document.createElement('div');
-    item.className = 'session-item' + (s.id === S.activeSessionId ? ' active' : '');
+    item.className = 'session-item' + (s.id === S.viewSessionId ? ' active' : '');
 
     const main = document.createElement('div');
     main.className = 'session-main';
@@ -37,6 +37,17 @@ export function renderSessions() {
     time.className = 'session-time';
     time.textContent = relTime(s.updatedAt);
     main.append(title, time);
+
+    // A chat keeps working while you look at another; say which are.
+    const state = s.waiting ? 'waiting' : s.running ? (s.background ? 'background' : 'running') : null;
+    if (state) {
+      const badge = document.createElement('span');
+      badge.className = `session-state ${state}`;
+      badge.textContent = { waiting: 'needs you', background: 'finishing up', running: 'working' }[state];
+      badge.title = { waiting: 'Waiting for your answer', background: 'Waiting on a background task', running: 'Claude is working on this chat' }[state];
+      item.classList.add('is-' + state);
+      main.append(badge);
+    }
 
     const del = document.createElement('button');
     del.className = 'session-del';
@@ -54,18 +65,10 @@ export function renderSessions() {
       if (S.ws && S.isConnected) S.ws.send(JSON.stringify({ type: 'session_delete', id: s.id }));
     };
 
-    item.onclick = async () => {
-      if (s.id === S.activeSessionId) return closeSessions();
-      // The server aborts the active query on session_switch, so this is the
-      // last point at which the turn can be saved.
-      if (S.isRunning) {
-        const ok = await confirmInterrupt({
-          body: 'Switching to another chat will stop what it is doing now. Everything '
-              + 'written so far is already saved, but the rest of this turn will not be finished.',
-          confirm: 'Stop and switch',
-        });
-        if (!ok) return;   // stay put, panel still open, nothing sent
-      }
+    item.onclick = () => {
+      if (s.id === S.viewSessionId) return closeSessions();
+      // Nothing is stopped: the chat this tab is leaving carries on in the
+      // background, and shows as working in this list.
       if (S.ws && S.isConnected) {
         S.ws.send(JSON.stringify({ type: 'session_switch', id: s.id }));
       }
@@ -75,6 +78,14 @@ export function renderSessions() {
     item.append(main, del);
     sessionsListEl.appendChild(item);
   }
+}
+
+/** A dot on the Sessions button when a chat other than this one is working or
+ *  waiting on you — the cue that something is going on out of sight. */
+export function updateSessionsBadge() {
+  const others = S.sessions.filter((s) => s.id !== S.viewSessionId);
+  sessionsBtn.classList.toggle('others-waiting', others.some((s) => s.waiting));
+  sessionsBtn.classList.toggle('others-busy', !others.some((s) => s.waiting) && others.some((s) => s.running));
 }
 
 export function openSessions() {

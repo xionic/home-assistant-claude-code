@@ -15,6 +15,11 @@ export const DEBUG_MODE = process.env.DEBUG_MODE === 'true';
 export const DEFAULT_PERMISSION_MODE = process.env.DEFAULT_PERMISSION_MODE || 'ask';
 export const VERBOSE_LOGGING = process.env.VERBOSE_LOGGING === 'true';
 
+/** How many chats may have a run in flight at once. Each is its own Claude Code
+ *  process, so this is a memory budget more than a preference. */
+export const MAX_CONCURRENT_CHATS = Math.min(10, Math.max(1,
+  parseInt(process.env.MAX_CONCURRENT_CHATS || '3', 10) || 3));
+
 /** The app's persistent volume, its static assets, and the agent's own home. */
 export const DATA_DIR = process.env.DATA_DIR || '/data';
 export const FRONTEND_DIR = process.env.FRONTEND_DIR || '/opt/frontend';

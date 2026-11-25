@@ -177,6 +177,7 @@ start_server() {
     export WORK_DIR="/config"
     export PLUGIN_DIR="/opt/plugins/homeassistant-config"
     export DEFAULT_PERMISSION_MODE=$(bashio::config 'default_permission_mode' 'ask')
+    export MAX_CONCURRENT_CHATS=$(bashio::config 'max_concurrent_chats' '3')
     export DEBUG_MODE=$(bashio::config 'debug' 'false')
     export VERBOSE_LOGGING=$(bashio::config 'verbose_logging' 'false')
 

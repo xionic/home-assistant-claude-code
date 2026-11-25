@@ -13,10 +13,10 @@ import {
   ALLOW_ADDON_CONFIGS, ADDON_CONFIGS_PATH, ENABLE_ESPHOME, ESPHOME_CONFIG_DIR, EDIT_TOOLS,
 } from './config.js';
 import { log } from './log.js';
-import { runtime } from './state.js';
-import { broadcast } from './broadcast.js';
+import { toSession } from './broadcast.js';
 import { askQuestion, formatQuestionDenial, askQuestionHook, pendingDialogs } from './dialogs.js';
 import { notify, clearAttention } from './notify.js';
+import { sessionsChanged, chatLabel } from './runs.js';
 
 /**
  * Render the SDK's suggested permission rules into a short human label for the
@@ -81,10 +81,15 @@ export const ADDON_CONFIGS_HOOKS = ADDON_CONFIGS_HOOK
  * (checking `tool_name !== 'AskUserQuestion'` and returning `{continue:true}`
  * unchanged), one more control-protocol message per call for nothing.
  */
-export function hooksFor(mode) {
+export function hooksFor(mode, sessionId) {
   const pre = [];
   if (ADDON_CONFIGS_HOOK) pre.push({ hooks: [ADDON_CONFIGS_HOOK] });
-  if (mode === 'auto') pre.push({ matcher: 'AskUserQuestion', hooks: [askQuestionHook] });
+  if (mode === 'auto') {
+    pre.push({
+      matcher: 'AskUserQuestion',
+      hooks: [(input, id, options) => askQuestionHook(input, id, options, sessionId)],
+    });
+  }
   return pre.length ? { PreToolUse: pre } : undefined;
 }
 
@@ -98,7 +103,7 @@ export function hooksFor(mode) {
  * auto-continue resume, which has no originating socket at all: the same map,
  * answerable from any tab that connects.
  */
-export const pendingPermissions = new Map();   // id → { toolName, resolve }
+export const pendingPermissions = new Map();   // id → { toolName, req, resolve, sessionId }
 
 /** Resolve a prompt the user answered, from any connected tab. */
 export function resolvePermission(id, decision) {
@@ -106,10 +111,11 @@ export function resolvePermission(id, decision) {
   if (!entry) return false;
   pendingPermissions.delete(id);
   entry.resolve(decision);
-  // The prompt is now replayed to every connected tab (see ws-protocol.js's
-  // greet()), so answering it on one must dismiss it on the others too.
-  broadcast({ type: 'permission_resolved', id });
+  // The prompt is replayed to every tab viewing its chat (see ws-protocol.js's
+  // sendView()), so answering it on one must dismiss it on the others too.
+  toSession(entry.sessionId, { type: 'permission_resolved', id });
   clearIfSettled();
+  sessionsChanged();
   return true;
 }
 
@@ -122,35 +128,36 @@ function clearIfSettled() {
  * Switching to a more permissive mode mid-prompt should not leave a card on
  * screen that the new mode would now allow — across every tab.
  */
-export function resolvePromptsAllowedBy(mode) {
+export function resolvePromptsAllowedBy(mode, sessionId) {
   if (mode !== 'bypass' && mode !== 'acceptEdits') return;
   const permits = (toolName) => mode === 'bypass' || EDIT_TOOLS.has(toolName);
 
   for (const [id, entry] of pendingPermissions) {
-    if (!permits(entry.toolName)) continue;
+    if (entry.sessionId !== sessionId || !permits(entry.toolName)) continue;
     pendingPermissions.delete(id);
     entry.resolve('allow');
-    broadcast({ type: 'permission_resolved', id });
+    toSession(sessionId, { type: 'permission_resolved', id });
   }
   clearIfSettled();
+  sessionsChanged();
 }
 
 /**
  * Build the canUseTool for one run.
  *
- * It reads `runtime.activePermMode` at call time rather than closing over the
+ * It reads `run.permMode` at call time rather than closing over the
  * mode it was built with, which is what makes switching modes mid-prompt take
  * effect immediately.
  */
-export function makeCanUseTool() {
+export function makeCanUseTool(run) {
   return (toolName, input, options) => {
     // A question is Claude asking the human something, not an action needing
     // approval — it never reaches the permission modes below.
     if (toolName === 'AskUserQuestion') {
-      return askQuestion(input, options.signal).then((answer) => formatQuestionDenial(input, answer));
+      return askQuestion(input, options.signal, run.sessionId).then((answer) => formatQuestionDenial(input, answer));
     }
 
-    const mode = runtime.activePermMode;
+    const mode = run.permMode;
     if (mode === 'bypass' || (mode === 'acceptEdits' && EDIT_TOOLS.has(toolName))) {
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }
@@ -176,16 +183,17 @@ export function makeCanUseTool() {
         description: options.description,
         canAlways: suggestions.length > 0,
         alwaysLabel: describeSuggestions(suggestions),
+        sessionId: run.sessionId,
       };
 
-      // Broadcast, not just sent to the asking tab — the prompt belongs to the
-      // run, not to whichever socket happened to be open when it was raised,
-      // exactly like askQuestion(). A second tab open at the time sees it too,
-      // and a disconnected/headless run still reaches whoever is around.
-      broadcast(req);
+      // Sent to every tab viewing the run's chat, not just the asking tab — the
+      // prompt belongs to the run, not to whichever socket happened to be open
+      // when it was raised, exactly like askQuestion(). A tab on another chat
+      // does not see it (the sessions list flags the chat as waiting instead).
+      toSession(run.sessionId, req);
       notify('permission', {
         title: 'Claude needs permission',
-        message: options.title || `Allow ${toolName}?`,
+        message: (options.title || `Allow ${toolName}?`) + chatLabel(run),
       });
 
       // 'allow' (this call) | 'always' (this call + persist the rule) | 'deny'
@@ -203,12 +211,17 @@ export function makeCanUseTool() {
       // `req` is kept too (not just toolName/resolve) so a tab connecting
       // after the prompt was raised — not just one that was open for it — can
       // be shown the same card on replay (see ws-protocol.js's greet()).
-      pendingPermissions.set(id, { toolName, req, resolve: finish });
+      pendingPermissions.set(id, { toolName, req, resolve: finish, sessionId: run.sessionId });
+      sessionsChanged();
       // The only things that end the wait: an answer, or the call's own abort
       // signal (Stop, a new prompt, a session switch, or — for a backgrounded
       // run — the whole run finally ending). A disconnecting tab does not.
       options.signal.addEventListener('abort', () => {
-        if (pendingPermissions.delete(id)) { broadcast({ type: 'permission_resolved', id }); clearIfSettled(); }
+        if (pendingPermissions.delete(id)) {
+          toSession(run.sessionId, { type: 'permission_resolved', id });
+          clearIfSettled();
+          sessionsChanged();
+        }
         resolve({ behavior: 'deny', message: 'Aborted' });
       }, { once: true });
     });
