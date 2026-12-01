@@ -15,6 +15,7 @@ import { renderSessions, updateSessionsBadge } from './sessions.js';
 import { setAutoContinueSupported } from './settings.js';
 import { hideThinking, showThinking } from './thinking.js';
 import { appendAgentReport, appendAssistantText, appendCompactedDivider, appendErrorBubble, appendInfoLine, appendResultLine, appendTaskNotice, appendToolResult, appendToolUse, appendUserBubble, endToolGroup, renderHistory } from './transcript.js';
+import { updateUsageLimits } from './usage-limits.js';
 
 // ── WebSocket ─────────────────────────────────────────────────────────────
 
@@ -272,6 +273,11 @@ export function handleServerMessage(msg) {
 
     case 'compacted':
       appendCompactedDivider(msg);
+      break;
+
+    case 'usage_limits':
+      S.usageLimits = { fiveHour: msg.fiveHour, sevenDay: msg.sevenDay, at: msg.at };
+      updateUsageLimits();
       break;
 
     case 'user_dialog':

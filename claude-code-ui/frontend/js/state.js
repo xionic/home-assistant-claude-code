@@ -35,6 +35,9 @@ export const S = {
   /** Context-window usage from the SDK: how close the chat is to auto-compaction. */
   ctxUsage: null,
 
+  /** The subscription's 5-hour / weekly usage, as the server last reported it. */
+  usageLimits: null,
+
   /** Slash commands the server reported from plugins, added to the app's own. */
   pluginCommands: [],
 

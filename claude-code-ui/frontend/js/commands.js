@@ -9,6 +9,7 @@ import { updateCtxHint } from './model.js';
 
 import { closeSessions, openSessions } from './sessions.js';
 import { appendInfoBubble, toolCallEls } from './transcript.js';
+import { describeLimits } from './usage-format.js';
 
 // ── Slash commands ───────────────────────────────────────────────────────────
 // UI commands are handled locally and never sent to Claude.
@@ -52,6 +53,8 @@ export function showUsage() {
     ``,
     `Cost: $${S.usage.cost.toFixed(4)}`,
   ];
+  const limits = describeLimits(S.usageLimits);
+  if (limits) lines.push('', 'Plan usage:', ...limits.details.split('\n').map((l) => `  ${l}`));
   appendInfoBubble(lines.join('\n'));
 }
 

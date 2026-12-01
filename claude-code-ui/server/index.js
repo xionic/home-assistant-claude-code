@@ -45,6 +45,7 @@ import { attach } from './lib/ws-protocol.js';
 import { runQuery } from './lib/run-query.js';
 import * as autoContinue from './lib/auto-continue.js';
 import * as notifier from './lib/notify.js';
+import * as usageLimits from './lib/usage-limits.js';
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
 const app = express();
@@ -75,6 +76,7 @@ sanitizeMcpState();
 loadActive();
 autoContinue.load();
 notifier.load();
+usageLimits.load();
 cleanupUploads();          // drop attachments older than a week
 refreshHaLinks();          // populate entity/automation link targets
 autoContinue.rearmOnBoot();

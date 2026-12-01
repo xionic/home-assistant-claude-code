@@ -1013,6 +1013,17 @@ pre:hover > .copy-btn, .copy-btn:focus { opacity: 1; }
   white-space: nowrap;
 }
 .ctx-tokens.hidden { display: none; }
+/* The usage line and the context hint share one row above the textarea. */
+.composer-meta { display: flex; align-items: baseline; gap: 8px; }
+.composer-meta .ctx-tokens { margin-left: auto; }
+.usage-limits {
+  font: inherit; font-size: 11px; color: var(--text-muted);
+  background: none; border: none; padding: 0 2px 4px; cursor: pointer;
+  white-space: nowrap;
+}
+.usage-limits.hidden { display: none; }
+.usage-limits.usage-warn   { color: #d9a94a; }
+.usage-limits.usage-danger { color: var(--error-text); font-weight: 600; }
 /* Context filling up: amber warning, then red once nearly full */
 .ctx-tokens.ctx-warn   { color: #d9a94a; opacity: 1; }
 .ctx-tokens.ctx-danger { color: var(--error-text); font-weight: 600; }

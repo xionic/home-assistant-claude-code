@@ -242,7 +242,10 @@
         accept="image/*,application/pdf,text/*,.yaml,.yml,.json,.log,.csv,.md,.py,.js,.ts,.sh,.conf,.ini">
       <div class="composer">
         <div id="attach-preview" class="attach-preview hidden"></div>
-        <div id="ctx-tokens" class="ctx-tokens hidden"></div>
+        <div class="composer-meta">
+          <button type="button" id="usage-limits" class="usage-limits hidden" aria-label="Usage limits — tap for reset times"></button>
+          <div id="ctx-tokens" class="ctx-tokens hidden"></div>
+        </div>
         <textarea
           id="prompt-input"
           class="prompt-input"

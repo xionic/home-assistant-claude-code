@@ -1,4 +1,5 @@
 ## Unreleased
+- **Your plan's usage limits are shown above the message box**, for example "5h 15% · week 19%". The line turns amber at 75% and red at 90%. Tap it to see when each limit resets (`/usage` lists them too). The figures update after every reply. They only appear with a Claude subscription, not with an API key
 - **You can send a message while Claude is working.** Type while it works and the Stop button becomes Send. Your message is added to the reply in progress instead of stopping it (Stop is still there when the box is empty). A message from another tab or your phone is added the same way, so it no longer cuts off the reply or kills a background task
 - **Settings can't be corrupted by a restart or power cut.** The auto-continue, notification and last-opened-chat settings are now saved in a way that can't leave a half-written file
 - **Attached GIFs keep moving and PNGs keep their transparency.** Every attached image used to be converted to JPEG; now one that is already a normal size is sent unchanged, and only large photos (or formats like HEIC) are shrunk

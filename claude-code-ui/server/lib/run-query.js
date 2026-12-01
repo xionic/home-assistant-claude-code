@@ -37,6 +37,7 @@ import { usableSlashCommands } from './slash-commands.js';
 import { makeInputChannel } from './input-channel.js';
 import { notify } from './notify.js';
 import * as autoContinue from './auto-continue.js';
+import * as usageLimits from './usage-limits.js';
 
 // STALL_WARN_MS / STALL_CHECK_MS (config.js): how long the SDK may go quiet
 // before the log says so, and how often it checks — only while a turn is
@@ -453,6 +454,7 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
           `resetsAt=${info.resetsAt || 'n/a'} util=${info.utilization ?? 'n/a'}`);
         emit({ type: 'rate_limit', status: info.status, rateLimitType: info.rateLimitType,
           resetsAt: info.resetsAt, utilization: info.utilization });
+        usageLimits.update(info);   // the 5-hour / 7-day bar, for every tab
         if (info.status === 'rejected' && info.rateLimitType === 'five_hour' && info.resetsAt) {
           limitHit = { resetsAt: info.resetsAt, rateLimitType: info.rateLimitType };
           log('WARN', `usage limit reached (five_hour); resets at ${new Date(info.resetsAt * 1000).toISOString()}`);

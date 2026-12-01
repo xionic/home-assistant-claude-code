@@ -692,3 +692,35 @@ describe('sending while Claude is working', { skip }, () => {
 
   test('with a clean console', () => assert.deepEqual(errors, []));
 });
+
+describe('the usage limits line', { skip }, () => {
+  let h, browser, page, errors;
+  before(async () => {
+    const reset5 = Math.floor(Date.now() / 1000) + 2 * 3600;
+    const reset7 = Math.floor(Date.now() / 1000) + 3 * 86400;
+    h = await startServer({ scenario: { runs: [{ steps: [
+      { emit: { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: {
+        five_hour: { utilization: 0.15, resetsAt: reset5, status: 'allowed' },
+        seven_day: { utilization: 0.81, resetsAt: reset7, status: 'allowed' } } } } },
+      { text: 'ok' },
+    ] }] } });
+    ({ browser, page, errors } = await launch(h));
+  });
+  after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
+
+  test('is hidden until there are figures, then shows both windows', async () => {
+    assert.equal(await page.$eval('#usage-limits', (el) => el.classList.contains('hidden')), true);
+    await page.type('#prompt-input', 'hello');
+    await page.click('#send-btn');
+    await page.waitForFunction(() => !document.getElementById('usage-limits').classList.contains('hidden'), { timeout: 5000 });
+    assert.equal(await page.$eval('#usage-limits', (el) => el.textContent), '5h 15% · week 81%');
+    assert.equal(await page.$eval('#usage-limits', (el) => el.classList.contains('usage-warn')), true, '81% is a warning');
+  });
+
+  test('tapping it shows the reset times in the chat', async () => {
+    await page.click('#usage-limits');
+    await page.waitForFunction(() => [...document.querySelectorAll('.bubble')].some((b) => b.textContent.includes('Weekly limit: 81% used, resets')), { timeout: 5000 });
+  });
+
+  test('with a clean console', () => assert.deepEqual(errors, []));
+});

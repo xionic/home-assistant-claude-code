@@ -40,6 +40,7 @@ function greet(ws) {
   if (url) send(ws, { type: 'auth_url', url });
   send(ws, { type: 'slash_commands', commands: runtime.cachedSlashCommands });
   send(ws, { type: 'models', models: runtime.cachedModels });
+  if (runtime.usageLimits) send(ws, { type: 'usage_limits', ...runtime.usageLimits });
   send(ws, { type: 'ha_links', entities: runtime.haLinks.entities, automations: runtime.haLinks.automations });
   sendSessions(ws);
   sendView(ws);

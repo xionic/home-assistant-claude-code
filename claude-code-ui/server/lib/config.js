@@ -70,6 +70,7 @@ export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 export const ACTIVE_FILE = path.join(DATA_DIR, 'active-session.json');
 export const AUTO_CONTINUE_FILE = path.join(DATA_DIR, 'auto-continue.json');
 export const NOTIFY_FILE = path.join(DATA_DIR, 'notify.json');
+export const USAGE_LIMITS_FILE = path.join(DATA_DIR, 'usage-limits.json');
 
 /**
  * Claude Code's canonical transcript store, keyed on the project directory —

@@ -28,6 +28,10 @@ export const runtime = {
    *  screen; this is what lets the UI show a re-auth prompt instead. */
   credentialsExpired: false,
 
+  /** The subscription's 5-hour / 7-day usage as the SDK last reported it
+   *  ({ fiveHour, sevenDay, at }), or null — see usage-limits.js. */
+  usageLimits: null,
+
   /** Link targets so replies can turn entity ids into Home Assistant links. */
   haLinks: { entities: [], automations: {} },
 };

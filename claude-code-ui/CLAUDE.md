@@ -66,6 +66,8 @@ loads the persisted state, and listens. Everything with behaviour lives in
 | `ws-protocol.js` | the greeting, each tab's view of its chat (`sendView`), the per-tab sessions list, and a dispatch table of client messages |
 | `diag.js` | the `/diag` routes (registered only when `debug` is on) |
 | `ha-auth.js` | the HA admin-token guard those routes sit behind |
+| `usage-limits.js` | the subscription's 5-hour / 7-day usage, folded from each turn's `rate_limit_event` (see **Usage limits**) |
+| `atomic-write.js` | `writeFileAtomic()` — temp + fsync + rename, for every state file under `/data` |
 | `uploads.js`, `ha-links.js`, `mcp.js`, `exec.js`, `log.js` | attachments, entity link targets, MCP hygiene, shelling out, logging |
 
 Rules that keep it readable: **no top-level side effects** beyond pure
@@ -737,6 +739,23 @@ When a **claude.ai subscription** hits its **5-hour** usage limit mid-run, the S
 - **Wire protocol:** server→client `auto_continue_pending` (banner + countdown), `auto_continue_resuming`, `auto_continue_cancelled`, `auto_continue_gaveup`, `auto_continue_state`, `limit_notice` (the in-transcript note at the point the run stopped), `limit_offer` / `limit_offer_cleared`, plus raw `rate_limit`; client→server `set_auto_continue`, `cancel_auto_continue`. Connect `config` carries `autoContinue` + `autoContinueSupported`, and replays `auto_continue_pending` or `limit_offer`.
 - **Testing without a real limit:** `GET /diag/autocontinue?simulate=<seconds>` (debug option on) arms a resume that fires after N seconds against the active session, exercising the full schedule→resume path.
 - **A rejection can still throw, and the throw lies.** Confirmed live: `rate_limit_event(status:'rejected')` fires (setting `limitHit`) — then the query still emits a `'result'` event claiming `subtype:'success'` (cost $0, 1 turn) — then the async generator *throws*, landing in the `catch` block with `err.message` like `"Claude Code returned an error result: You've hit your session limit · resets 1am (Europe/London)"`. None of that later noise is trustworthy: `limitHit`, set from the real `rate_limit_event`, is. So once `limitHit` is set for a run, the `'result'` handler no longer touches an `endedSuccessfully` flag (removed — a `'success'` subtype can't override a rejection that already happened), and the `catch` block skips both the generic `error` broadcast (the `finally` block's `limit_notice` already explains it) **and** the stale-resume-id drop (`resuming` branch) — that drop used to fire here every time, silently swapping `activeSessionId` to `null` so the *next* prompt started a brand-new session instead of resuming the interrupted one. Nothing was actually lost (the old transcript is still on disk, just no longer `activeSessionId`, findable in the session list), but it read as if the conversation had vanished.
+
+## Usage limits
+
+The line above the message box (`5h 15% · week 19%`, amber ≥75%, red ≥90% or
+when a limit is hit; tap for reset times; `/usage` lists them too) comes from
+data the app already receives: every turn's `rate_limit_event` carries
+`rate_limit_info.unifiedWindows` with **both** windows —
+`{ five_hour: { utilization, resetsAt, status }, seven_day: {…} }` — verified on
+a real Pro account (SDK 0.3.330, 2026-12-01). Nothing is polled and no
+undocumented endpoint is called. `usage-limits.js` folds it into
+`runtime.usageLimits` (`limitsFromInfo()`, pure: also accepts the older
+one-window shape), persists `/data/usage-limits.json`, broadcasts
+`usage_limits` (account-wide, so not session-scoped), and the greeting replays
+it. The figure is as fresh as the last turn; the client marks a window
+`reset` once its `resetsAt` has passed rather than showing the stale
+percentage (`frontend/js/usage-format.js`, pure, unit-tested). API-key accounts
+get no such events, so the line never appears for them.
 
 ## Notifications
 
