@@ -367,36 +367,25 @@ describe('a prompt sent right after a turn\'s result (before idle, during the co
   });
 });
 
-// Seen live: a prompt that replaces a run (mid-turn, or while it winds down)
-// starts a new run at once, and the old run's `aborted` arrives afterwards. The
-// UI took it as the NEW run stopping: working indicator gone, send state reset,
-// while the new reply was still streaming.
-describe('a run replaced by a new prompt', () => {
+// A message sent while Claude is mid-turn joins the turn; it used to abort the
+// run and start another (killing any background task, and — seen live — the old
+// run's late `aborted` then cleared the new run's working state in the UI).
+describe('a prompt sent mid-turn', () => {
   let h;
   before(async () => {
-    h = await startServer({
-      scenario: {
-        runs: [
-          { steps: [{ text: 'first' }, { sleep: 1500 }] },
-          { steps: [{ sleep: 600 }, { text: 'second reply' }] },
-        ],
-      },
-    });
+    h = await startServer({ scenario: { runs: [{ steps: [{ text: 'first' }, { sleep: 800 }] }] } });
   });
   after(async () => { await h.stop(); });
 
-  test('does not tell the chat it was aborted — that would land on the run replacing it', async () => {
+  test('joins the running turn instead of aborting it', async () => {
     const c = await h.connect();
     await c.waitFor('history');
     c.send({ type: 'prompt', text: 'one', permissionMode: 'bypass' });
     await c.waitFor((m) => m.type === 'text' && m.text === 'first');
-    c.send({ type: 'prompt', text: 'two', permissionMode: 'bypass' });
-    await c.waitFor((m) => m.type === 'text' && m.text === 'second reply');
-    await c.waitFor('result');
-    // The replaced run's generator only finishes after its scripted sleep.
-    await new Promise((r) => setTimeout(r, 1500));
-    assert.equal(h.records('query').length, 2);
-    assert.equal(c.all('aborted').length, 0, 'the replaced run must not announce itself aborted');
+    c.send({ type: 'prompt', text: 'and also this', permissionMode: 'bypass' });
+    await h.waitForRecord((r) => r.kind === 'input' && r.text === 'and also this');
+    assert.equal(h.records('query').length, 1, 'no second run');
+    assert.equal(c.all('aborted').length, 0);
   });
 });
 

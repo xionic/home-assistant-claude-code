@@ -61,26 +61,27 @@ const clip = (text) => {
 export async function runQuery(ws, { sessionId, isNew = false, text, permissionMode, model, effort, autoAttempts = 0 }) {
   const existing = getRun(sessionId);
 
-  // The previous turn already reported its `result`, but a background task it
-  // spawned (a subagent, a backgrounded shell command) is still running. Push
-  // the new message into that SAME still-open run instead of aborting it below
-  // — aborting would kill the background work, which is the bug this exists to
-  // avoid. (autoAttempts !== 0 is a headless auto-continue resume, which always
-  // starts its own run.)
+  // A prompt for a chat whose run is still open JOINS that run — whatever it
+  // is doing: mid-turn, finishing up, or waiting on a background task. It is
+  // pushed into the same input channel and the CLI takes it as the next user
+  // turn. It never aborts: that killed background work, and a message typed
+  // while Claude works is an addition, not a cancellation (a fork of this app
+  // made the same call after typing had stopped runs by accident). Stop is the
+  // way to stop. (autoAttempts !== 0 is a headless auto-continue resume, which
+  // always starts its own run.)
   //
-  // The push can fail: once the last background task has finished, the run
-  // closes its input but stays registered (still phase 'background') until the
-  // CLI winds down — and the CLI often uses that time for a follow-up turn
-  // about the task that just ended, which can take a while. A prompt arriving
-  // then used to be pushed into the closed channel and silently dropped: the
-  // user saw their message in the chat, the model never did. Now it falls
-  // through and starts a run of its own, exactly like a prompt sent mid-turn.
-  if (autoAttempts === 0 && existing?.phase === 'background' && existing.pushPrompt(text)) {
+  // The push can fail: once the run's input is closed (its last turn and
+  // background task are over and the CLI is winding down) there is nothing to
+  // join. The prompt then falls through and starts a run of its own — it used
+  // to be pushed into the closed channel and silently dropped, the user seeing
+  // their message in the chat and the model never seeing it.
+  if (autoAttempts === 0 && existing && !existing.superseded && existing.pushPrompt?.(text)) {
     toSession(sessionId, { type: 'user', text }, ws);
-    log('INFO', `prompt queued into backgrounded run (waiting on ${existing.backgroundTasks.size} task(s)): promptLen=${text.length}`);
+    log('INFO', `prompt joined the running chat (phase ${existing.phase}, ` +
+      `${existing.backgroundTasks.size} background task(s)): promptLen=${text.length}`);
     if (model && model !== existing.model) {
       existing.model = model;
-      existing.q.setModel(model).catch((e) => log('WARN', `setModel on backgrounded run failed: ${e?.message || e}`));
+      existing.q?.setModel(model).catch((e) => log('WARN', `setModel on a running chat failed: ${e?.message || e}`));
     }
     // Mode changes for ask/acceptEdits/bypass/plan are already picked up live by
     // makeCanUseTool reading run.permMode at call time; a run that started in
@@ -88,8 +89,8 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
     if (permissionMode) existing.permMode = permissionMode;
     return;
   }
-  if (autoAttempts === 0 && existing?.phase === 'background') {
-    log('INFO', 'backgrounded run has already closed its input — starting a new run for this prompt');
+  if (autoAttempts === 0 && existing) {
+    log('INFO', 'the running chat has already closed its input — starting a new run for this prompt');
   }
 
   if (existing) {
@@ -377,6 +378,11 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
         vlog(`session state: ${event.state}`);
         if (event.state === 'idle') {
           notify('reply', { title: 'Claude finished', message: 'Your reply is ready.' + chatLabel(run) });
+          // Idle with nothing left in our queue means every prompt has been
+          // answered, even if the CLI folded one pushed mid-turn into the turn
+          // already running (one `result`, not two) — so a pushed prompt can
+          // never hold the run open for ever.
+          if (channel.queued() === 0) resultSeen = true;
           maybeEndRun();
         }
 

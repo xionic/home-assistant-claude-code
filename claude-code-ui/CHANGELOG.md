@@ -1,4 +1,5 @@
 ## Unreleased
+- **You can send a message while Claude is working.** Type while it works and the Stop button becomes Send. Your message is added to the reply in progress instead of stopping it (Stop is still there when the box is empty). A message from another tab or your phone is added the same way, so it no longer cuts off the reply or kills a background task
 - **Settings can't be corrupted by a restart or power cut.** The auto-continue, notification and last-opened-chat settings are now saved in a way that can't leave a half-written file
 - **Attached GIFs keep moving and PNGs keep their transparency.** Every attached image used to be converted to JPEG; now one that is already a normal size is sent unchanged, and only large photos (or formats like HEIC) are shrunk
 - **About 350 MB smaller.** The image no longer includes a second copy of the Claude Code engine built for a different kind of Linux, which could never run here. Updates download faster, especially on a Raspberry Pi

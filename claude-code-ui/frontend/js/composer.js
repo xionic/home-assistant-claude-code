@@ -14,8 +14,13 @@ import { appendErrorBubble, appendUserBubble } from './transcript.js';
 
 // ── Input form ─────────────────────────────────────────────────────────────
 
+// While Claude works the button is Stop — unless something is typed, when it
+// is Send and the message joins the reply in progress (the server pushes it into
+// the running turn; it never stops it). Stop is only ever an empty box's button.
+function hasDraft() { return Boolean(promptInput.value.trim() || attachments.length); }
+
 sendBtn.onclick = (e) => {
-  if (S.isRunning) {
+  if (S.isRunning && !hasDraft()) {
     e.preventDefault();
     S.isRunning = false;
     hideThinking();
@@ -42,7 +47,8 @@ inputForm.onsubmit = async (e) => {
     return;
   }
 
-  if (S.isRunning) return;
+  // Sent while Claude is working: it joins the running turn (see sendBtn above).
+  const joining = S.isRunning;
 
   // Read the attachments to base64 for upload + the message bubble thumbnails.
   const pending = attachments.slice();
@@ -72,7 +78,7 @@ inputForm.onsubmit = async (e) => {
   S.isRunning = true;
   S.usage.messages++;
   updateSendBtn();
-  showThinking();
+  if (!joining) showThinking();
 
   // Only send a model override if the user explicitly picked one; otherwise let
   // the SDK use its default (which it reports back via the 'model' event).
@@ -117,12 +123,20 @@ export function resizeTextarea() {
 }
 
 export function updateSendBtn() {
-  if (S.isRunning) {
+  if (S.isRunning && hasDraft() && S.isConnected) {
+    sendBtn.disabled = false;
+    sendBtn.innerHTML = SEND_ICON;
+    sendBtn.setAttribute('aria-label', 'Send — adds to the reply in progress');
+    sendBtn.title = 'Adds to the reply in progress (empty the box to get Stop back)';
+    sendBtn.classList.remove('stop');
+  } else if (S.isRunning) {
     sendBtn.disabled = false;
     sendBtn.innerHTML = STOP_ICON;
     sendBtn.setAttribute('aria-label', 'Stop');
+    sendBtn.title = 'Stop';
     sendBtn.classList.add('stop');
   } else {
+    sendBtn.title = '';
     sendBtn.disabled = (!promptInput.value.trim() && !attachments.length) || !S.isConnected;
     sendBtn.innerHTML = SEND_ICON;
     sendBtn.setAttribute('aria-label', 'Send');

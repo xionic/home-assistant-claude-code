@@ -64,5 +64,8 @@ export function makeInputChannel(firstText) {
     }
   }
 
-  return { iterable: iterate(), push, close };
+  /** How many pushed turns the CLI has not read yet. */
+  const queued = () => queue.length;
+
+  return { iterable: iterate(), push, close, queued };
 }

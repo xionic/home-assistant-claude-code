@@ -654,3 +654,41 @@ describe('two permission prompts pending at once', { skip }, () => {
 
   test('with a clean console', () => assert.deepEqual(errors, []));
 });
+
+// Typing while Claude works: the button becomes Send, and the message joins the
+// running turn (a pushed input, not a second run). Emptying the box gives Stop back.
+describe('sending while Claude is working', { skip }, () => {
+  let h, browser, page, errors;
+  before(async () => {
+    // The stub records a pushed message once its scripted turn is over, so the
+    // turn is long enough for both tests to act mid-reply, and no longer.
+    h = await startServer({ scenario: { runs: [{ steps: [{ text: 'on it' }, { sleep: 4000 }] }] } });
+    ({ browser, page, errors } = await launch(h));
+    await page.type('#prompt-input', 'start something long');
+    await page.click('#send-btn');
+    await page.waitForFunction(
+      () => document.getElementById('send-btn').classList.contains('stop'), { timeout: 5000 });
+  });
+  after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
+
+  test('typing turns Stop into Send, and clearing the box brings Stop back', async () => {
+    await page.type('#prompt-input', 'x');
+    await page.waitForFunction(() => !document.getElementById('send-btn').classList.contains('stop'), { timeout: 5000 });
+    await page.$eval('#prompt-input', (el) => { el.value = ''; el.dispatchEvent(new Event('input')); });
+    await page.waitForFunction(() => document.getElementById('send-btn').classList.contains('stop'), { timeout: 5000 });
+  });
+
+  test('a message sent mid-reply joins the running turn and nothing is stopped', async () => {
+    await page.type('#prompt-input', 'and also check the porch');
+    await page.click('#send-btn');
+    // Box emptied, reply still running: the button is Stop again.
+    await page.waitForFunction(() => document.getElementById('send-btn').classList.contains('stop'), { timeout: 2000 });
+    await h.waitForRecord((r) => r.kind === 'input' && r.text === 'and also check the porch', { timeout: 8000 });
+    assert.equal(h.records('query').length, 1, 'joined, not a new run');
+    assert.equal(h.records('abort')?.length ?? 0, 0);
+    const bubbles = await page.$$eval('.bubble-user', (els) => els.map((e) => e.textContent));
+    assert.ok(bubbles.some((t) => t.includes('and also check the porch')), 'shown in the chat');
+  });
+
+  test('with a clean console', () => assert.deepEqual(errors, []));
+});

@@ -593,7 +593,7 @@ only a pointer, `runtime.lastViewedSessionId` (`/data/active-session.json`) —
 - **The cap.** `max_concurrent_chats` (app option, default 3, 1–10 →
   `MAX_CONCURRENT_CHATS`): each running chat is its own Claude Code process. A
   prompt that would start a run past it is answered with `run_refused` and starts
-  nothing; a prompt into a chat that already has a run replaces that run, as before.
+  nothing; a prompt into a chat that already has a run **joins** that run (below).
   A run in its background phase still counts.
 - **The sessions list is per tab** (`activeId` is that tab's view) and each row
   carries `running` / `background` / `waiting` (a permission prompt or question is
@@ -655,10 +655,14 @@ need the same open channel).
   enriches entries already there (`lastTool`/`summary`). `task_notification` is
   what becomes the chat-visible `task_notice` (see Interactive Tools below) —
   it is not relied on for membership.
-- **A prompt arriving while `phase === 'background'`** is pushed into the same
-  still-open channel (`runQuery` in `run-query.js`) rather than aborting it —
-  aborting would kill the background task, which is the bug this exists to
-  avoid. `abortRun(sessionId)` (Stop, deleting the chat) still ends it, closing
+- **A prompt for a chat whose run is still open joins it — in any phase** (mid-turn,
+  winding down, or waiting on a background task): `run.pushPrompt()` puts it in the
+  same channel and the CLI takes it as the next user turn. It never aborts — that
+  killed background work, and a fork of this app made the same call after typing had
+  stopped runs by accident. In the UI the button is Stop while Claude works and the
+  box is empty, and Send (joins the reply) once something is typed. An `idle` with
+  nothing left queued counts as the turn being over (`channel.queued()`), so a
+  pushed prompt the CLI folds into the turn already running cannot hold the run open. `abortRun(sessionId)` (Stop, deleting the chat) still ends it, closing
   the channel and clearing the run's `backgroundTasks`. Switching to another chat
   or starting a new one no longer ends anything.
 - **Race windows, all seen live with real turns (2026-12-01).** (1) The `result`
