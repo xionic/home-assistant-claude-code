@@ -8,6 +8,7 @@
 import { updateSendBtn } from './composer.js';
 import { attachBtn, attachInput, attachPreview, inputForm, promptInput } from './dom.js';
 import { appendErrorBubble } from './transcript.js';
+import { MAX_IMG_DIM, keepOriginal } from './image-policy.js';
 
 // ── Attachments ───────────────────────────────────────────────────────────────
 // Files/photos the user attaches to the next prompt. Each: { file, name,
@@ -93,17 +94,25 @@ export function readFileAsDataURL(file) {
   });
 }
 
-// Images are downscaled to ~1568px (Claude's effective max useful edge) and
-// re-encoded as JPEG before sending: this shrinks the payload dramatically (so
-// several photos fit), and normalizes formats like HEIC to something Claude
-// reads. Non-images (and anything that won't decode) are read as-is.
-export const MAX_IMG_DIM = 1568;
+// Large images are downscaled to ~1568px (Claude's effective max useful edge)
+// and re-encoded as JPEG before sending: this shrinks the payload dramatically
+// (so several photos fit), and normalizes formats like HEIC to something Claude
+// reads. A PNG/JPEG/GIF/WebP that is already small enough is sent untouched, so
+// a GIF keeps moving and a PNG keeps its transparency (see image-policy.js).
+// Non-images (and anything that won't decode) are read as-is.
+export { MAX_IMG_DIM };
 export function fileToDataURL(file, isImage) {
   if (!isImage) return readFileAsDataURL(file);
+  if (keepOriginal(file, null)) return readFileAsDataURL(file);   // a GIF: never redrawn
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
+      if (keepOriginal(file, { width: img.width, height: img.height })) {
+        URL.revokeObjectURL(url);
+        readFileAsDataURL(file).then(resolve, () => resolve(null));
+        return;
+      }
       try {
         const scale = Math.min(1, MAX_IMG_DIM / Math.max(img.width, img.height) || 1);
         const w = Math.max(1, Math.round(img.width * scale));
