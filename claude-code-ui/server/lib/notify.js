@@ -10,10 +10,11 @@
  * Settings are server-owned and persisted, like auto-continue, because the
  * notification matters most when no browser is open.
  */
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { NOTIFY_FILE, SUPERVISOR_URL } from './config.js';
 import { log, vlog } from './log.js';
 import { connections } from './broadcast.js';
+import { writeFileAtomic } from './atomic-write.js';
 
 export const notifySettings = { service: '', onReply: true, onAttention: true };
 
@@ -32,7 +33,7 @@ export function load() {
 }
 
 function save() {
-  try { writeFileSync(NOTIFY_FILE, JSON.stringify(notifySettings)); }
+  try { writeFileAtomic(NOTIFY_FILE, JSON.stringify(notifySettings)); }
   catch (e) { console.warn('Could not save notify settings:', e.message); }
 }
 

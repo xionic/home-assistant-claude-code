@@ -13,9 +13,10 @@
  *
  * .claude.json is not the only way one arrives, though — see MCP_FREE_SETTINGS.
  */
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { HOME_DIR } from './config.js';
+import { writeFileAtomic } from './atomic-write.js';
 
 /**
  * Settings passed to every run to keep the session MCP-free.
@@ -47,7 +48,7 @@ export function sanitizeMcpState() {
       }
     }
     if (changed) {
-      writeFileSync(file, JSON.stringify(data, null, 2));
+      writeFileAtomic(file, JSON.stringify(data, null, 2));
       console.log('Sanitized persisted mcpServers from .claude.json (MCP is managed via opts only)');
     }
   } catch (e) {

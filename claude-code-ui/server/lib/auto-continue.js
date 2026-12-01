@@ -10,7 +10,7 @@
  * The state is server-owned and persisted, because the whole point is that the
  * resume fires with no browser open.
  */
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import {
   AUTO_CONTINUE_FILE, AUTO_CONTINUE_BUFFER_MS, AUTO_CONTINUE_MAX_ATTEMPTS,
   AUTO_CONTINUE_PROMPT, LIMIT_OFFER_GRACE_MS, MAX_CONCURRENT_CHATS,
@@ -20,6 +20,7 @@ import { broadcast } from './broadcast.js';
 import { runtime } from './state.js';
 import { isSubscriptionAuth } from './auth.js';
 import { getRun, runningCount } from './runs.js';
+import { writeFileAtomic } from './atomic-write.js';
 
 /**
  * `enabled` is the user toggle; `pending` is a scheduled resume; `offer` is the
@@ -49,7 +50,7 @@ export function load() {
 }
 
 export function save() {
-  try { writeFileSync(AUTO_CONTINUE_FILE, JSON.stringify(autoContinue)); }
+  try { writeFileAtomic(AUTO_CONTINUE_FILE, JSON.stringify(autoContinue)); }
   catch (e) { console.warn('Could not save auto-continue state:', e.message); }
 }
 

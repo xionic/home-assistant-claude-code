@@ -7,11 +7,12 @@
  * only thing this app keeps of its own is a pointer to the chat last viewed.
  */
 import {
-  existsSync, readFileSync, writeFileSync, readdirSync, statSync, unlinkSync, openSync, readSync, closeSync,
+  existsSync, readFileSync, readdirSync, statSync, unlinkSync, openSync, readSync, closeSync,
 } from 'fs';
 import path from 'path';
 import { STORE_DIR, ACTIVE_FILE } from './config.js';
 import { runtime } from './state.js';
+import { writeFileAtomic } from './atomic-write.js';
 
 export function sessionFile(id) {
   return path.join(STORE_DIR, `${id}.jsonl`);
@@ -31,7 +32,7 @@ export function loadActive() {
 }
 
 export function saveActive() {
-  try { writeFileSync(ACTIVE_FILE, JSON.stringify({ sessionId: runtime.lastViewedSessionId })); }
+  try { writeFileAtomic(ACTIVE_FILE, JSON.stringify({ sessionId: runtime.lastViewedSessionId })); }
   catch (e) { console.warn('Could not save active session:', e.message); }
 }
 
