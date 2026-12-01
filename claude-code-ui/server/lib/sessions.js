@@ -6,7 +6,9 @@
  * writes, so a session started here can be picked up there and vice versa. The
  * only thing this app keeps of its own is a pointer to the chat last viewed.
  */
-import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'fs';
+import {
+  existsSync, readFileSync, writeFileSync, readdirSync, statSync, unlinkSync, openSync, readSync, closeSync,
+} from 'fs';
 import path from 'path';
 import { STORE_DIR, ACTIVE_FILE } from './config.js';
 import { runtime } from './state.js';
@@ -178,37 +180,133 @@ export function lineToItems(line, toolNames = new Map()) {
   return items;
 }
 
+// A transcript is mostly lines that never render: on a long chat the CLI's own
+// `api-request` bookkeeping alone was 17.7 MB of a 23 MB file (measured on a
+// real one), and JSON.parse-ing it took most of a second on a Pi. Those lines
+// begin `{"type":"<kind>"` while message lines lead with `parentUuid`, so a
+// line whose leading type is anything but user/assistant is skipped unparsed.
+// Anything not matching the prefix exactly is still parsed — this only ever
+// skips, never guesses.
+const SKIP_PREFIX_RE = /^\{"type":"(?!user"|assistant")/;
+const TYPE_PREFIX = Buffer.from('{"type":"');
+const KEEP_TYPES = [Buffer.from('user"'), Buffer.from('assistant"')];
+
+/** The same test on raw bytes, so a skipped line is never even decoded. */
+function skipLine(buf, start, end) {
+  const p = TYPE_PREFIX.length;
+  if (end - start < p || buf.compare(TYPE_PREFIX, 0, p, start, start + p) !== 0) return false;
+  return !KEEP_TYPES.some((k) => end - start >= p + k.length && buf.compare(k, 0, k.length, start + p, start + p + k.length) === 0);
+}
+
+/**
+ * Parsed transcripts, kept so reopening a chat — every switch, every reconnect —
+ * reads only what the CLI has appended since. JSONL is append-only; a file that
+ * shrank or was replaced is parsed from scratch. A handful of entries, least
+ * recently used dropped first.
+ */
+const parseCache = new Map();   // id → { ino, size, offset, items, toolNames }
+const PARSE_CACHE_MAX = 6;
+
+/** Read [from, to) of a file as bytes. */
+function readRange(file, from, to) {
+  const buf = Buffer.allocUnsafe(Math.max(0, to - from));
+  const fd = openSync(file, 'r');
+  try {
+    let got = 0;
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, from + got);
+      if (!n) break;
+      got += n;
+    }
+    return got < buf.length ? buf.subarray(0, got) : buf;
+  } finally { closeSync(fd); }
+}
+
 export function parseSession(id) {
   const file = sessionFile(id);
-  if (!id || !existsSync(file)) return [];
-  const items = [];
-  const toolNames = new Map();
-  for (const ln of readFileSync(file, 'utf8').split('\n')) {
-    if (!ln.trim()) continue;
-    let obj; try { obj = JSON.parse(ln); } catch { continue; }
-    items.push(...lineToItems(obj, toolNames));
+  if (!id || !existsSync(file)) { parseCache.delete(id); return []; }
+  let st;
+  try { st = statSync(file); } catch { return []; }
+
+  let entry = parseCache.get(id);
+  if (!entry || entry.ino !== st.ino || st.size < entry.size) {
+    entry = { ino: st.ino, size: 0, offset: 0, items: [], toolNames: new Map() };
   }
-  return items;
+  if (st.size > entry.offset) {
+    const buf = readRange(file, entry.offset, st.size);
+    // Only up to the last newline: a line the CLI is still writing is left for
+    // next time rather than dropped as unparseable.
+    const end = buf.lastIndexOf(0x0a) + 1;
+    if (end > 0) {
+      for (let start = 0, nl; start < end; start = nl + 1) {
+        nl = buf.indexOf(0x0a, start);
+        if (nl - start < 2 || skipLine(buf, start, nl)) continue;
+        let obj; try { obj = JSON.parse(buf.toString('utf8', start, nl)); } catch { continue; }
+        entry.items.push(...lineToItems(obj, entry.toolNames));
+      }
+      entry.offset += end;
+    }
+  }
+  entry.size = st.size;
+  parseCache.delete(id);
+  parseCache.set(id, entry);
+  while (parseCache.size > PARSE_CACHE_MAX) parseCache.delete(parseCache.keys().next().value);
+  return entry.items.slice();
+}
+
+/**
+ * The first thing the user typed, as the chat's title. Read from the head of
+ * the file only — it is near the top, and the sessions list asks for every
+ * chat's title each time it is sent, which used to mean reading every
+ * transcript in full (0.8 s for 42 chats / 49 MB on a Pi). A found title never
+ * changes, so it is cached until the file is replaced; "no title yet" is
+ * cached against the file's size and re-read once it grows.
+ */
+const titleCache = new Map();   // id → { ino, size, title }
+const TITLE_CHUNK = 64 * 1024;
+
+function titleFromLine(ln) {
+  if (!ln.trim() || SKIP_PREFIX_RE.test(ln)) return null;
+  let obj; try { obj = JSON.parse(ln); } catch { return null; }
+  if (obj.type !== 'user' || obj.isMeta || obj.isSidechain || obj.isCompactSummary) return null;
+  // A task-notification, a delivered subagent report, or any other
+  // non-human origin was never typed by the user and must not become the
+  // title — same rule as lineToItems().
+  if (NON_HUMAN_ORIGIN_KINDS.has(obj.origin?.kind)) return null;
+  const c = obj.message?.content;
+  const text = typeof c === 'string' ? c : Array.isArray(c) ? (c.find((b) => b.type === 'text')?.text || '') : '';
+  if (isHarnessEcho(text) || parseTaskNotification(text)) return null;
+  const t = (text || '').replace(/\s+/g, ' ').trim();
+  return t ? (t.length > 80 ? t.slice(0, 80) + '…' : t) : null;
 }
 
 export function sessionTitle(id) {
+  const file = sessionFile(id);
+  let st;
+  try { st = statSync(file); } catch { titleCache.delete(id); return null; }
+  const hit = titleCache.get(id);
+  if (hit && hit.ino === st.ino && (hit.title ? st.size >= hit.size : st.size === hit.size)) return hit.title;
+
+  let title = null;
   try {
-    for (const ln of readFileSync(sessionFile(id), 'utf8').split('\n')) {
-      if (!ln.trim()) continue;
-      let obj; try { obj = JSON.parse(ln); } catch { continue; }
-      if (obj.type !== 'user' || obj.isMeta || obj.isSidechain || obj.isCompactSummary) continue;
-      // A task-notification, a delivered subagent report, or any other
-      // non-human origin was never typed by the user and must not become the
-      // title — same rule as lineToItems().
-      if (NON_HUMAN_ORIGIN_KINDS.has(obj.origin?.kind)) continue;
-      const c = obj.message?.content;
-      const text = typeof c === 'string' ? c : Array.isArray(c) ? (c.find((b) => b.type === 'text')?.text || '') : '';
-      if (isHarnessEcho(text) || parseTaskNotification(text)) continue;
-      const t = (text || '').replace(/\s+/g, ' ').trim();
-      if (t) return t.length > 80 ? t.slice(0, 80) + '…' : t;
+    let pos = 0;
+    let carry = Buffer.alloc(0);
+    while (!title && pos < st.size) {
+      const chunk = readRange(file, pos, Math.min(st.size, pos + TITLE_CHUNK));
+      if (!chunk.length) break;
+      pos += chunk.length;
+      let buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      let start = 0, nl;
+      while (!title && (nl = buf.indexOf(0x0a, start)) !== -1) {
+        title = titleFromLine(buf.subarray(start, nl).toString('utf8'));
+        start = nl + 1;
+      }
+      carry = buf.subarray(start);
     }
+    if (!title && carry.length) title = titleFromLine(carry.toString('utf8'));
   } catch {}
-  return null;
+  titleCache.set(id, { ino: st.ino, size: st.size, title });
+  return title;
 }
 
 export function listSessions() {
@@ -226,6 +324,8 @@ export function listSessions() {
 }
 
 export function deleteSession(id) {
+  parseCache.delete(id);
+  titleCache.delete(id);
   try { unlinkSync(sessionFile(id)); return true; }
   catch (e) { console.warn('Could not delete session:', e.message); return false; }
 }

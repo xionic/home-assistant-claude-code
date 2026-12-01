@@ -73,7 +73,11 @@ const lovelace = {
         if (config && typeof config === 'object' && config.success === true && 'data' in config && !('views' in config)) config = config.data;
         const message = { type: 'lovelace/config/save', config };
         if (urlPath) message.url_path = urlPath;
-        out.data(await ws.send(message), { command: 'lovelace' });
+        // HA answers a save with `null`, which printed as a bare "null" — read
+        // as a failure. Say what was saved instead.
+        await ws.send(message);
+        const views = Array.isArray(config?.views) ? config.views.length : null;
+        out.data({ saved: urlPath || 'lovelace', views }, { command: 'lovelace', summary: `Saved dashboard "${urlPath || 'lovelace'}"` });
         return;
       }
 

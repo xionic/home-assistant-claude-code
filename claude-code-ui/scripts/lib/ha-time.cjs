@@ -7,9 +7,10 @@
  * how timestamps get quietly misreported, so every ha-tools command that prints
  * a time formats it here instead.
  *
- * The container's own clock is UTC — it does NOT inherit the timezone you set
- * in Home Assistant. So "local" here means *HA's* configured time_zone, fetched
- * from the running instance (`get_config`), not the container's idea of local.
+ * "Local" here means *HA's* configured time_zone, fetched from the running
+ * instance (`get_config`) — never the process's own zone. run.sh sets TZ to
+ * HA's zone at startup, but that is read once from the Supervisor and is absent
+ * in tests and anywhere else this runs, so it is not relied on here.
  * `--utc` opts out.
  */
 

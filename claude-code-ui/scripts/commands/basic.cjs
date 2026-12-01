@@ -7,7 +7,7 @@
 const fs = require('fs');
 const { UsageError } = require('../lib/ha-args.cjs');
 const { globToRegExp, shortAge } = require('../lib/ha-common.cjs');
-const { toMillis } = require('../lib/ha-time.cjs');
+const { toMillis, parseDuration } = require('../lib/ha-time.cjs');
 
 const STALE_MS = 3600 * 1000;
 
@@ -137,26 +137,67 @@ const services = {
   },
 };
 
+// HA answers call_service only once the service has finished — for
+// `automation trigger` or `script.<name>` that is the whole run, waits included.
+// A real session's trigger outlived the ~2 minute foreground limit, was pushed
+// into the background, and a quick check became a real action nobody watched.
+// So the wait is bounded: past it, the call keeps running in HA (closing the
+// socket does not cancel it) and this says so rather than hanging.
+const NO_WAIT_MS = 2000;   // long enough to catch HA refusing the call outright
+
 const call = {
   name: 'call',
   mutates: true,
   usage: '<domain> <service> [json_data]',
   summary: 'Call a service. The data is a JSON object, usually with an entity_id.',
+  details: 'Home Assistant replies when the service has finished, which for `automation trigger` or a\n' +
+    'script called directly is the whole run. ha-tools waits up to --timeout (default 100s); past that the\n' +
+    'call carries on in Home Assistant and this exits 0 saying it is still running (`completed: false`).\n' +
+    'Follow it with `ha-tools running` or `ha-tools trace-stuck <entity>`.',
+  flags: { 'no-wait': 'bool', timeout: 'string' },
+  flagHelp: {
+    '--timeout 100s': 'stop waiting after this long (30s, 10m); the call itself keeps running',
+    '--no-wait': `return after ${NO_WAIT_MS / 1000}s — enough to see HA reject the call — without waiting for it to finish`,
+  },
+  validate(parsed) {
+    if (parsed.opt.noWait && parsed.opt.timeout !== undefined) throw new UsageError('--no-wait and --timeout are alternatives; pass one');
+    try {
+      parsed.opt.waitMs = parsed.opt.noWait ? NO_WAIT_MS : parseDuration(parsed.opt.timeout ?? '100s', '--timeout');
+    } catch (e) { throw new UsageError(e.message); }
+  },
   examples: [
     ['light turn_on \'{"entity_id":"light.hall","brightness_pct":50}\''],
     ['script turn_on \'{"entity_id":"script.nick_blind_creep_open"}\'', 'starts a script — a real action'],
+    ['automation trigger \'{"entity_id":"automation.octopus_topup"}\' --no-wait', 'start it, then: ha-tools running'],
   ],
   min: 2,
   max: 3,
-  async run({ ws, pos, out }) {
+  async run({ ws, pos, opt, out }) {
     const [domain, service, raw] = pos;
     let serviceData;
     if (raw !== undefined) {
       try { serviceData = JSON.parse(raw); } catch (e) { throw new UsageError(`invalid JSON data: ${e.message}`); }
     }
-    const result = await ws.send({ type: 'call_service', domain, service, service_data: serviceData });
+    const STILL_RUNNING = Symbol('still running');
+    let timer;
+    const result = await Promise.race([
+      ws.send({ type: 'call_service', domain, service, service_data: serviceData }),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(STILL_RUNNING), opt.waitMs); }),
+    ]).finally(() => clearTimeout(timer));
+    if (result === STILL_RUNNING) {
+      const secs = opt.waitMs / 1000;
+      const msg = `Called ${domain}.${service}; still running in Home Assistant after ${secs}s (not waited for further). ` +
+        'Follow it with `ha-tools running` or `ha-tools trace-stuck <entity>`.';
+      if (out.isJson) {
+        out.data({ domain, service, service_data: serviceData, completed: false, waited_s: secs, response: null },
+          { command: 'call', summary: msg });
+      } else {
+        out.message(msg);
+      }
+      return;
+    }
     if (out.isJson) {
-      out.data({ domain, service, service_data: serviceData, response: result },
+      out.data({ domain, service, service_data: serviceData, completed: true, response: result },
         { command: 'call', summary: 'Service called successfully' });
     } else {
       out.message('Service called successfully');

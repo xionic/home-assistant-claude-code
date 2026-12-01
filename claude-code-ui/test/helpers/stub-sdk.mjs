@@ -24,6 +24,7 @@
  *   { "sleep": 250 }
  *   { "throw": "message" }               generator throws (post-result throws included)
  *
+ * Per-run `contextUsageDelayMs` delays getContextUsage(), like a real control round-trip.
  * Per-run `models` (array) overrides the default supportedModels() catalog;
  * `modelsThrow` (string) makes that call reject instead, as an older CLI would.
  *
@@ -266,7 +267,12 @@ export function query({ prompt, options = {} }) {
     next: (...a) => iterator.next(...a),
     return: (...a) => iterator.return(...a),
     throw: (...a) => iterator.throw(...a),
-    getContextUsage: async () => contextUsage,
+    // `contextUsageDelayMs` (per run): how long the control round-trip takes. A
+    // real one is not instant, and the server must not leave a gap behind it.
+    getContextUsage: async () => {
+      if (run.contextUsageDelayMs) await new Promise((r) => setTimeout(r, run.contextUsageDelayMs));
+      return contextUsage;
+    },
     supportedModels: async () => {
       if (run.modelsThrow) throw new Error(run.modelsThrow);
       return run.models || DEFAULT_MODELS;

@@ -161,7 +161,7 @@ export function handleServerMessage(msg) {
       // question set aside stays set aside.)
       if ((msg.sessionId || null) !== S.viewSessionId) resetPending();
       S.viewSessionId = msg.sessionId || null;
-      renderHistory(msg.items || []);
+      renderHistory(msg.items || [], msg.sessionId || null);
       S.isRunning = !!msg.running;
       if (S.isRunning) showThinking();
       // The task list itself follows right behind, in the same greeting burst

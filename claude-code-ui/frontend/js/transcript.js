@@ -5,6 +5,11 @@
 import { S } from './state.js';
 import { clearScreen } from './commands.js';
 import { messagesEl } from './dom.js';
+
+// Where the append* functions put what they build: the transcript itself, or —
+// while an earlier stretch of a long chat is being rendered to go on top of
+// what's already there — a detached fragment (see loadEarlier()).
+let target = messagesEl;
 import { addCopyButton, renderMarkdown } from './links.js';
 import { scrollBottom } from './scroll.js';
 
@@ -16,9 +21,11 @@ import { scrollBottom } from './scroll.js';
 // from — a tool_result event carries only the id.
 export const toolCallEls = new Map();
 
+// One formatter, not toLocaleTimeString() per message: that builds a fresh
+// formatter every call, which profiled at ~10% of rebuilding a long chat.
+const timeFmt = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
 export function fmtTime(ms) {
-  const d = ms ? new Date(ms) : new Date();
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return timeFmt.format(ms ? new Date(ms) : new Date());
 }
 export function addTime(bubble, ts) {
   const t = document.createElement('span');
@@ -56,7 +63,7 @@ export function appendUserBubble(text, ts, atts) {
     content.appendChild(t);
   }
   addTime(div, ts);
-  messagesEl.appendChild(div);
+  target.appendChild(div);
   scrollBottom();
 }
 
@@ -65,7 +72,7 @@ export function appendAssistantText(text, ts) {
     endToolGroup();
     S.lastAssistantBubble = mkBubble('assistant');
     addTime(S.lastAssistantBubble, ts);
-    messagesEl.appendChild(S.lastAssistantBubble);
+    target.appendChild(S.lastAssistantBubble);
   }
   const content = S.lastAssistantBubble.querySelector('.bubble-content');
   content._rawMd = (content._rawMd || '') + text;
@@ -187,7 +194,7 @@ export function ensureToolGroup() {
   body.className = 'tool-group-body';
 
   group.append(gh, body);
-  messagesEl.appendChild(group);
+  target.appendChild(group);
   S.currentToolGroup = group;
   return group;
 }
@@ -273,7 +280,7 @@ export function appendToolResult(id, output, isError, answered) {
     pre.textContent = truncated;
     div.appendChild(pre);
     addCopyButton(pre);
-    messagesEl.appendChild(div);
+    target.appendChild(div);
     scrollBottom();
   }
 }
@@ -317,7 +324,7 @@ export function appendResultLine({ success, turns }) {
   const parts = [success ? 'Done' : 'Finished with errors'];
   if (turns != null) parts.push(`${turns} turn${turns !== 1 ? 's' : ''}`);
   div.textContent = parts.join(' · ');
-  messagesEl.appendChild(div);
+  target.appendChild(div);
   scrollBottom();
 }
 
@@ -329,7 +336,7 @@ export function appendCompactedDivider({ trigger, preTokens, postTokens }) {
   let label = trigger === 'auto' ? 'Context auto-compacted' : 'Context compacted';
   if (preTokens && postTokens) label += ` — ${fmtTokens(preTokens)} → ${fmtTokens(postTokens)} tokens`;
   div.textContent = '⟳ ' + label;
-  messagesEl.appendChild(div);
+  target.appendChild(div);
   scrollBottom();
 }
 
@@ -338,7 +345,7 @@ export function appendErrorBubble(message) {
   const div = document.createElement('div');
   div.className = 'error-bubble';
   div.textContent = message;
-  messagesEl.appendChild(div);
+  target.appendChild(div);
   scrollBottom();
 }
 
@@ -349,7 +356,7 @@ export function appendInfoLine(text) {
   const div = document.createElement('div');
   div.className = 'result-line';
   div.textContent = text;
-  messagesEl.appendChild(div);
+  target.appendChild(div);
   scrollBottom();
 }
 
@@ -360,7 +367,7 @@ export function appendInfoBubble(text) {
   const content = div.querySelector('.bubble-content');
   content._rawMd = text;
   renderMarkdown(content, text);
-  messagesEl.appendChild(div);
+  target.appendChild(div);
   scrollBottom();
 }
 
@@ -378,7 +385,7 @@ export function appendTaskNotice({ status, summary }) {
   div.className = 'result-line task-notice';
   const verb = status === 'failed' ? 'failed' : status === 'stopped' ? 'stopped' : 'finished';
   div.textContent = `Background agent ${verb}: ${summary}`;
-  messagesEl.appendChild(div);
+  target.appendChild(div);
   scrollBottom();
 }
 
@@ -401,50 +408,167 @@ export function appendAgentReport({ from, text, ts }) {
   content._rawMd = text;
   renderMarkdown(content, text);
   details.append(summary, bubble);
-  messagesEl.appendChild(details);
+  target.appendChild(details);
   scrollBottom();
 }
 
-// Rebuild the chat from a persisted transcript (on connect / reconnect).
+// ── History ─────────────────────────────────────────────────────────────────
+// A long chat is hundreds of turns, and building (then laying out) every one of
+// them is what made opening it lag — measured on a real 800-item chat, the
+// browser spent well over a second on it with a phone-class CPU. So only the
+// tail is rendered at first; earlier turns are rendered a chunk at a time as
+// the reader scrolls up towards them (or all at once for Find, which has to
+// see everything). The full item list is kept here, so that costs no round trip.
+const HISTORY_TAIL = 150;          // items rendered on open (rounded back to a prompt)
+const HISTORY_CHUNK = 150;         // items added per step upwards
+const LOAD_EARLIER_PX = 600;       // this close to the top starts the next step
+
+let hist = { items: [], from: 0, sessionId: undefined };
+let moreEl = null;                 // the "earlier messages" row at the top
+
+// Where to start rendering so that at least `want` items show, moved back to
+// the nearest prompt so a turn is never cut in half (a tool result would lose
+// the call it belongs to, a reply the question it answers).
+function startFor(items, end, want) {
+  let i = Math.max(0, end - want);
+  while (i > 0 && items[i].kind !== 'user') i--;
+  return i;
+}
+
+// Coalesce adjacent assistant text first: appendAssistantText re-renders the
+// whole bubble's markdown on every call, so a reply stored as many text blocks
+// would otherwise be parsed over and over.
+function renderItems(items) {
+  for (let k = 0; k < items.length; k++) {
+    const it = items[k];
+    switch (it.kind) {
+      case 'user':        appendUserBubble(it.text, it.ts); break;
+      case 'text': {
+        let text = it.text;
+        while (items[k + 1]?.kind === 'text') text += items[++k].text;
+        appendAssistantText(text, it.ts);
+        break;
+      }
+      case 'tool_use':    S.lastAssistantBubble = null; appendToolUse(it.id, it.name, it.input); break;
+      case 'tool_result': appendToolResult(it.id, it.output, it.isError, it.answered); break;
+      case 'result':      S.lastAssistantBubble = null; appendResultLine(it); break;
+      case 'error':       S.lastAssistantBubble = null; appendErrorBubble(it.message); break;
+      case 'task_notice': appendTaskNotice(it); break;
+      case 'agent_report': appendAgentReport(it); break;
+    }
+  }
+  S.lastAssistantBubble = null;
+  endToolGroup();   // finalise (and collapse) any trailing tool-call group
+}
+
+function countUsage(items) {
+  for (const it of items) {
+    if (it.kind === 'user') S.usage.messages++;
+    else if (it.kind === 'result') {
+      S.usage.turns        += it.turns       || 0;
+      S.usage.cost         += it.cost        || 0;
+      S.usage.inputTokens  += it.inputTokens  || 0;
+      S.usage.outputTokens += it.outputTokens || 0;
+      S.usage.cacheReadTokens  += it.cacheReadTokens  || 0;
+      S.usage.cacheWriteTokens += it.cacheWriteTokens || 0;
+    }
+  }
+}
+
+function refreshMore() {
+  if (!hist.from) { moreEl?.remove(); moreEl = null; return; }
+  if (!moreEl) {
+    moreEl = document.createElement('button');
+    moreEl.type = 'button';
+    moreEl.className = 'history-more';
+    moreEl.onclick = () => loadEarlier();
+  }
+  const n = hist.items.slice(0, hist.from).filter((it) => it.kind === 'user').length;
+  moreEl.textContent = `↑ ${n} earlier message${n !== 1 ? 's' : ''}`;
+  if (messagesEl.firstChild !== moreEl) messagesEl.prepend(moreEl);
+}
+
+/**
+ * Render the stretch of history just above what's on screen, and put it on
+ * top without moving what the reader is looking at. `all` renders everything
+ * that's left (Find).
+ */
+export function loadEarlier(all = false) {
+  // No row on screen means nothing is left to load — or the screen was
+  // cleared since (a new chat), and what's in `hist` belongs to another view.
+  if (!hist.from || !moreEl?.isConnected) return;
+  const end = hist.from;
+  const from = all ? 0 : startFor(hist.items, end, HISTORY_CHUNK);
+
+  // The append* functions carry state between calls (the open bubble, the
+  // open tool group, calls awaiting results). Rendering an older stretch must
+  // neither see nor disturb the live tail's.
+  const saved = { bubble: S.lastAssistantBubble, group: S.currentToolGroup, calls: new Map(toolCallEls) };
+  const frag = document.createDocumentFragment();
+  S.lastAssistantBubble = null;
+  S.currentToolGroup = null;
+  toolCallEls.clear();
+  target = frag;
+  S.suppressAutoScroll = true;
+  try {
+    renderItems(hist.items.slice(from, end));
+  } finally {
+    target = messagesEl;
+    S.suppressAutoScroll = false;
+    S.lastAssistantBubble = saved.bubble;
+    S.currentToolGroup = saved.group;
+    toolCallEls.clear();
+    for (const [k, v] of saved.calls) toolCallEls.set(k, v);
+  }
+
+  // Keep the reader's place by pinning the element that was first on screen
+  // (what they were looking at, or near it) — measured, so it comes out right
+  // whether or not the browser's own scroll anchoring has already compensated,
+  // and with the "earlier" row itself appearing or going.
+  const anchor = moreEl.nextElementSibling;
+  const before = anchor?.getBoundingClientRect().top;
+  moreEl.after(frag);
+  hist.from = from;
+  refreshMore();
+  if (anchor) messagesEl.scrollTop += anchor.getBoundingClientRect().top - before;
+}
+
+/** Everything, for a search that must not miss the start of the chat. */
+export function renderFullHistory() { loadEarlier(true); }
+
+messagesEl.addEventListener('scroll', () => {
+  if (hist.from && messagesEl.scrollTop < LOAD_EARLIER_PX && !S.suppressAutoScroll) loadEarlier();
+}, { passive: true });
+
+// Rebuild the chat from a persisted transcript (on connect / reconnect / switch).
 // A reconnect replays the *whole* transcript, and clearScreen() empties the
 // list — which resets scrollTop to 0 and re-pins S.stickToBottom. Left alone,
 // every re-appended bubble then calls scrollBottom() and the view jumps back
 // to the bottom while the user is reading. So: suppress the per-item
 // auto-scroll, rebuild, then restore where they were in one silent move.
-export function renderHistory(items) {
+//
+// The same chat again (a reconnect) keeps at least as much rendered as before:
+// the transcript only grows at the end, so with the same items above the
+// reader their old scrollTop still points at the same place.
+export function renderHistory(items, sessionId) {
   const wasPinned = S.stickToBottom;
   const prevTop   = messagesEl.scrollTop;
+  const same = sessionId !== undefined && sessionId === hist.sessionId;
+  const from = Math.min(startFor(items, items.length, HISTORY_TAIL),
+    same ? hist.from : Infinity);
   S.suppressAutoScroll = true;
   clearScreen();
+  moreEl = null;
+  hist = { items, from, sessionId };
   try {
-    for (const it of items) {
-      switch (it.kind) {
-        case 'user':        S.usage.messages++; appendUserBubble(it.text, it.ts); break;
-        case 'text':        appendAssistantText(it.text, it.ts); break;
-        case 'tool_use':    S.lastAssistantBubble = null; appendToolUse(it.id, it.name, it.input); break;
-        case 'tool_result': appendToolResult(it.id, it.output, it.isError, it.answered); break;
-        case 'result':      S.lastAssistantBubble = null; appendResultLine(it);
-                            S.usage.turns        += it.turns       || 0;
-                            S.usage.cost         += it.cost        || 0;
-                            S.usage.inputTokens  += it.inputTokens  || 0;
-                            S.usage.outputTokens += it.outputTokens || 0;
-                            S.usage.cacheReadTokens  += it.cacheReadTokens  || 0;
-                            S.usage.cacheWriteTokens += it.cacheWriteTokens || 0;
-                            break;
-        case 'error':       S.lastAssistantBubble = null; appendErrorBubble(it.message); break;
-        case 'task_notice': appendTaskNotice(it); break;
-        case 'agent_report': appendAgentReport(it); break;
-      }
-    }
-    S.lastAssistantBubble = null;
-    endToolGroup();   // finalise (and collapse) any trailing tool-call group
+    countUsage(items);
+    renderItems(items.slice(from));
   } finally {
     S.suppressAutoScroll = false;
   }
-  // Content above the reader is identical after a replay, so their old
-  // scrollTop still points at the same place.
-  S.stickToBottom = wasPinned;
-  messagesEl.scrollTop = wasPinned ? messagesEl.scrollHeight : prevTop;
+  refreshMore();
+  S.stickToBottom = same ? wasPinned : true;
+  messagesEl.scrollTop = S.stickToBottom ? messagesEl.scrollHeight : prevTop;
 }
 
 export function mkBubble(role) {

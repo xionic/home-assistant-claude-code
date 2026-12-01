@@ -1,5 +1,5 @@
 /*
- * Claude Code UI — Home Assistant app.
+ * Claude Code Chat — Home Assistant app.
  *
  * A browser-based Claude Code interface: an Express + WebSocket server that
  * drives the Claude Agent SDK and streams the result to a chat UI, with direct
@@ -80,7 +80,7 @@ refreshHaLinks();          // populate entity/automation link targets
 autoContinue.rearmOnBoot();
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Claude Code UI listening on port ${PORT}`);
+  console.log(`Claude Code Chat listening on port ${PORT}`);
   console.log(`  Working dir: ${WORK_DIR}`);
   console.log(`  Plugin dir:  ${PLUGIN_DIR}`);
   console.log(`  /addon_configs access: ${ALLOW_ADDON_CONFIGS ? 'enabled' : 'blocked'}`);

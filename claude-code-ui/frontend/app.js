@@ -1,5 +1,5 @@
 /*
- * Claude Code UI — the browser half.
+ * Claude Code Chat — the browser half.
  *
  * This file is the composition root: it pulls in the modules under js/ (each of
  * which wires up its own DOM listeners as it loads), restores anything that

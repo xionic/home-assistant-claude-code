@@ -1,6 +1,6 @@
 <img src="claude-code-ui/icon.png" width="84" align="right" alt="Claude">
 
-# Claude Code UI for Home Assistant
+# Claude Code Chat for Home Assistant
 
 A Home Assistant app that runs **Claude Code as a mobile-friendly chat** in your
 browser, with direct access to your Home Assistant configuration and live state.
@@ -42,12 +42,12 @@ Requires **Home Assistant OS** (or Supervised) — apps aren't available on Core
 Container installs — with **Supervisor 2026.07 or newer**.
 
 Click the badge above to add the repository to your Home Assistant in one step, then
-install **Claude Code UI** from the App store — or do it manually:
+install **Claude Code Chat** (formerly *Claude Code UI*) from the App store — or do it manually:
 
 1. In Home Assistant, go to **Settings → Apps**, and select **Install app**
 2. In the top-right corner, select the three-dots menu → **Repositories**
 3. Add `https://github.com/xionic/home-assistant-claude-code` and select **Add**, then close the dialog
-4. Find **Claude Code UI** in the App store and install it (it pulls a prebuilt image, so there's no long local build)
+4. Find **Claude Code Chat** in the App store and install it (it pulls a prebuilt image, so there's no long local build)
 5. Start it, open the UI, and sign in with your Anthropic account (or set an API key in the options)
 
 ## Configuration

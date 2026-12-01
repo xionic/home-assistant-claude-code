@@ -245,3 +245,174 @@ describe('the stall watchdog', () => {
     } finally { await h.stop(); }
   });
 });
+
+// The lost-message bug, from a real session's feedback: the user sent a message,
+// the chat showed it, and the model never saw it. Once the last background task
+// finishes, the run closes its input but stays registered as 'background' while
+// the CLI takes a follow-up turn about that task. A prompt sent in that window
+// was pushed into the closed channel and dropped without a word.
+describe('a prompt sent while a finished background run is winding down', () => {
+  let h;
+  before(async () => {
+    h = await startServer({
+      scenario: {
+        runs: [{
+          noResult: true,
+          steps: [
+            { emit: { type: 'system', subtype: 'background_tasks_changed',
+              tasks: [{ task_id: 'bg1', task_type: 'local_bash', description: 'watcher' }] } },
+            { emit: { type: 'result', subtype: 'success', total_cost_usd: 0.01, num_turns: 1, usage } },
+            { sleep: 30 },
+            { emit: { type: 'system', subtype: 'background_tasks_changed', tasks: [] } },
+            // The CLI's follow-up turn about the finished task — the window.
+            { sleep: 1500 },
+            { text: 'the watcher finished' },
+            { emit: { type: 'result', subtype: 'success', total_cost_usd: 0.01, num_turns: 1, usage } },
+          ],
+        }],
+      },
+    });
+  });
+  after(async () => { await h.stop(); });
+
+  test('reaches the model in a run of its own instead of vanishing', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'watch it', permissionMode: 'bypass' });
+    await c.waitFor((m) => m.type === 'background_tasks' && m.tasks.length === 1);
+    await c.waitFor((m) => m.type === 'background_tasks' && m.tasks.length === 0);
+
+    c.send({ type: 'prompt', text: 'and then it goes', permissionMode: 'bypass' });
+    await h.waitForRecord((r) => r.kind === 'query' && r.prompt === 'and then it goes');
+  });
+});
+
+describe('a follow-up turn the CLI takes after a background task ends', () => {
+  let h;
+  const state = (s) => ({ emit: { type: 'system', subtype: 'session_state_changed', state: s } });
+  before(async () => {
+    h = await startServer({
+      scenario: {
+        runs: [{
+          noResult: true,
+          steps: [
+            state('running'),
+            { emit: { type: 'system', subtype: 'background_tasks_changed',
+              tasks: [{ task_id: 'bg1', task_type: 'local_bash', description: 'watcher' }] } },
+            { emit: { type: 'result', subtype: 'success', total_cost_usd: 0.01, num_turns: 1, usage } },
+            state('idle'),
+            { sleep: 30 },
+            state('running'),
+            { emit: { type: 'system', subtype: 'background_tasks_changed', tasks: [] } },
+            { sleep: 600 },
+            { emit: { type: 'result', subtype: 'success', total_cost_usd: 0.01, num_turns: 1, usage } },
+            state('idle'),
+          ],
+        }],
+      },
+    });
+  });
+  after(async () => { await h.stop(); });
+
+  test('keeps the input open until the CLI is idle again, so a prompt then joins the same run', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'watch it', permissionMode: 'bypass' });
+    await c.waitFor((m) => m.type === 'background_tasks' && m.tasks.length === 0);
+
+    c.send({ type: 'prompt', text: 'still there?', permissionMode: 'bypass' });
+    await h.waitForRecord((r) => r.kind === 'input' && r.text === 'still there?');
+    assert.equal(h.records('query').length, 1, 'the follow-up turn must not be aborted for a new run');
+  });
+});
+
+// Seen live on the first real-turn test of the idle gate: the CLI sends `idle` a
+// moment after `result`. A prompt in that gap found the run still in phase
+// 'turn' and aborted it, killing the background task it was meant to join.
+describe('a prompt sent right after a turn\'s result (before idle, during the context-usage call)', () => {
+  let h;
+  const state = (s) => ({ emit: { type: 'system', subtype: 'session_state_changed', state: s } });
+  before(async () => {
+    h = await startServer({
+      scenario: {
+        runs: [{
+          noResult: true,
+          // The context-usage round-trip after `result` is slow here, as it can be
+          // on a Pi: the prompt below lands during it.
+          contextUsageDelayMs: 300,
+          steps: [
+            state('running'),
+            { emit: { type: 'system', subtype: 'background_tasks_changed',
+              tasks: [{ task_id: 'bg1', task_type: 'local_bash', description: 'sleep' }] } },
+            { emit: { type: 'result', subtype: 'success', total_cost_usd: 0.01, num_turns: 1, usage } },
+            { sleep: 400 },
+            state('idle'),
+            { sleep: 400 },
+          ],
+        }],
+      },
+    });
+  });
+  after(async () => { await h.stop(); });
+
+  test('joins the backgrounded run instead of aborting it', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'start it', permissionMode: 'bypass' });
+    await c.waitFor('result');
+    c.send({ type: 'prompt', text: 'while it runs', permissionMode: 'bypass' });
+    await h.waitForRecord((r) => r.kind === 'input' && r.text === 'while it runs');
+    assert.equal(h.records('query').length, 1, 'the run must not be aborted and restarted');
+    assert.equal(c.all('aborted').length, 0);
+  });
+});
+
+// Seen live: a prompt that replaces a run (mid-turn, or while it winds down)
+// starts a new run at once, and the old run's `aborted` arrives afterwards. The
+// UI took it as the NEW run stopping: working indicator gone, send state reset,
+// while the new reply was still streaming.
+describe('a run replaced by a new prompt', () => {
+  let h;
+  before(async () => {
+    h = await startServer({
+      scenario: {
+        runs: [
+          { steps: [{ text: 'first' }, { sleep: 1500 }] },
+          { steps: [{ sleep: 600 }, { text: 'second reply' }] },
+        ],
+      },
+    });
+  });
+  after(async () => { await h.stop(); });
+
+  test('does not tell the chat it was aborted — that would land on the run replacing it', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'one', permissionMode: 'bypass' });
+    await c.waitFor((m) => m.type === 'text' && m.text === 'first');
+    c.send({ type: 'prompt', text: 'two', permissionMode: 'bypass' });
+    await c.waitFor((m) => m.type === 'text' && m.text === 'second reply');
+    await c.waitFor('result');
+    // The replaced run's generator only finishes after its scripted sleep.
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(h.records('query').length, 2);
+    assert.equal(c.all('aborted').length, 0, 'the replaced run must not announce itself aborted');
+  });
+});
+
+describe('Stop on a running chat', () => {
+  let h;
+  before(async () => {
+    h = await startServer({ scenario: { runs: [{ steps: [{ text: 'working' }, { sleep: 3000 }] }] } });
+  });
+  after(async () => { await h.stop(); });
+
+  test('still reports aborted', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'go', permissionMode: 'bypass' });
+    await c.waitFor((m) => m.type === 'text' && m.text === 'working');
+    c.send({ type: 'abort' });
+    await c.waitFor('aborted');
+  });
+});

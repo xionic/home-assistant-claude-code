@@ -163,7 +163,7 @@ setup_esphome() {
 start_server() {
     local port=7681
 
-    bashio::log.info "Starting Claude Code UI server on port ${port}..."
+    bashio::log.info "Starting Claude Code Chat server on port ${port}..."
 
     # Export API key if set in app config (overrides any saved credentials)
     local api_key
@@ -204,10 +204,29 @@ start_server() {
 }
 
 # ---------------------------------------------------------------------------
+# Timezone — run on Home Assistant's, not UTC
+# ---------------------------------------------------------------------------
+# The image's clock is UTC, so anything the agent schedules or reads in plain
+# shell (`date`, `date -d 17:00`, file mtimes) was in the wrong zone for the
+# house — right in a UK winter, an hour off in summer. ha-tools always formatted
+# in HA's zone, but scripts the agent writes don't go through it. TZ is
+# inherited by the server and every Claude Code process it starts.
+setup_timezone() {
+    local tz
+    tz=$(bashio::info.timezone 2>/dev/null || true)
+    if [ -n "$tz" ] && [ "$tz" != "null" ] && [ -e "/usr/share/zoneinfo/$tz" ]; then
+        export TZ="$tz"
+        bashio::log.info "Timezone: $TZ (Home Assistant's)"
+    else
+        bashio::log.warning "Could not read Home Assistant's timezone (got '${tz}') — the container clock stays UTC"
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 main() {
-    bashio::log.info "Starting Claude Code UI app..."
+    bashio::log.info "Starting Claude Code Chat app..."
 
     # Whether the assistant may access other apps' config folders
     # (/addon_configs). Read once and exported so both the context generator and
@@ -217,6 +236,7 @@ main() {
     ALLOW_ADDON_CONFIGS=$(bashio::config 'allow_addon_configs' 'false')
 
     init_environment
+    setup_timezone
     setup_esphome
     generate_ha_context
     start_server

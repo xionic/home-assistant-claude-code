@@ -214,6 +214,67 @@ describe('find in chat', { skip }, () => {
   test('with a clean console', () => assert.deepEqual(errors, []));
 });
 
+describe('a long chat', { skip }, () => {
+  // 200 turns: far more than is rendered on open (the tail is ~150 items).
+  const TURNS = 200;
+  const lines = [];
+  for (let i = 0; i < TURNS; i++) {
+    lines.push(userLine(`question ${i} about the boiler`));
+    lines.push(assistantLine([{ type: 'text', text: `answer ${i}\n\n${'More detail. '.repeat(20)}` }]));
+  }
+  let h, browser, page, errors;
+  const prompts = () => page.$$eval('.bubble-user', (els) => els.map((e) => e.textContent));
+  before(async () => {
+    h = await startServer({ sessions: { long: lines }, data: { 'active-session.json': { sessionId: 'long' } } });
+    ({ browser, page, errors } = await launch(h));
+    await page.setViewport({ width: 1100, height: 800 });
+    await page.waitForSelector('.bubble-user', { timeout: 5000 });
+  });
+  after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
+
+  test('opens on its tail, at the bottom, saying there is more above', async () => {
+    const shown = await prompts();
+    assert.ok(shown.length < TURNS, `only the tail is rendered (saw ${shown.length})`);
+    assert.match(shown.at(-1), /question 199 /);
+    assert.match(await page.$eval('.history-more', (e) => e.textContent), /\d+ earlier messages/);
+    assert.equal(await page.$eval('.messages', (m) => m.scrollHeight - m.scrollTop - m.clientHeight < 5), true);
+  });
+
+  test('scrolling up renders earlier turns without moving what you are reading', async () => {
+    let before = (await prompts()).length;
+    for (let step = 0; step < 10 && await page.$('.history-more'); step++) {
+      const moved = await page.evaluate(async () => {
+        const m = document.querySelector('.messages');
+        const u = m.querySelector('.bubble-user');
+        u.scrollIntoView({ block: 'start' });
+        const y = () => u.getBoundingClientRect().top - m.getBoundingClientRect().top;
+        const was = y();
+        await new Promise((r) => setTimeout(r, 100));
+        return Math.abs(y() - was);
+      });
+      assert.ok(moved < 2, `the turn being read stays put (moved ${moved}px)`);
+      const now = (await prompts()).length;
+      assert.ok(now > before, 'each step adds earlier turns');
+      before = now;
+    }
+    const all = await prompts();
+    assert.equal(all.length, TURNS, 'reaches the start of the chat');
+    assert.match(all[0], /question 0 /);
+    assert.equal(await page.$('.history-more'), null);
+  });
+
+  test('find searches the whole chat, not just what is rendered', async () => {
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForSelector('.history-more', { timeout: 5000 });
+    await page.click('#find-btn');
+    await page.type('#find-input', 'about the boiler');
+    await page.waitForFunction(
+      (n) => document.getElementById('find-count').textContent === `1/${n}`, { timeout: 5000 }, TURNS);
+  });
+
+  test('with a clean console', () => assert.deepEqual(errors, []));
+});
+
 describe('entity ids in a reply', { skip }, () => {
   let h, ha, browser, page, errors;
   before(async () => {

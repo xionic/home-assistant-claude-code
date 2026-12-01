@@ -95,7 +95,7 @@ if [ "$PRUNE" = true ]; then
     # usually does not. So both lists are sorted here, under one locale.
     remote=$(sh_ha "cd '$APP_DIR' && find . -type f ! -path './node_modules/*'" | LC_ALL=C sort)
     local_files=$(cd "$SRC" && find . -type f ! -path './node_modules/*' ! -name package-lock.json | LC_ALL=C sort)
-    stale=$(comm -23 <(printf '%s\n' "$remote") <(printf '%s\n' "$local_files") || true)
+    stale=$(LC_ALL=C comm -23 <(printf '%s\n' "$remote") <(printf '%s\n' "$local_files") || true)
     if [ -n "$stale" ]; then
         echo "$stale"
         echo

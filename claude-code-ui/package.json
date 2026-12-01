@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Development/test manifest for the Claude Code UI app. NOT shipped in the image — server/package.json is the runtime manifest.",
+  "description": "Development/test manifest for the Claude Code Chat app. NOT shipped in the image — server/package.json is the runtime manifest.",
   "scripts": {
     "test": "NODE_PATH= node --test test/unit/ test/integration/ test/cli/",
     "test:unit": "NODE_PATH= node --test test/unit/",

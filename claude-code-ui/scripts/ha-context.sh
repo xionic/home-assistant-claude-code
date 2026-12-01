@@ -358,6 +358,10 @@ edits — all of which apply cleanly via a reload.
 - **Template sensors are read-only** — they recompute from other entities and
   reset to `unknown` on every reload, so you can't "seed and revert" a value into
   one. For a persistent user-set value use an `input_number` / `input_text` helper.
+- **Integration credentials** (API keys, tokens, passwords) live in
+  `.storage/core.config_entries`. **Ask the user before reading them**, even
+  read-only, and never print, log or echo one — pass it straight into the one
+  command that needs it.
 
 ## Live Home Assistant Access — USE THESE TOOLS
 
@@ -369,7 +373,8 @@ pre-installed CLI tools via Bash. Authentication is automatic via
 # ONE tool: ha-tools. `ha-tools --help` lists every command; `ha-tools <command> --help`
 # gives its options and examples. Flags work in any position. --json prints one line,
 # {"success":…,"command":…,"data":…}, and `success` always agrees with the exit code.
-# Times are in HA's timezone with an offset (the container clock is UTC); --utc for UTC.
+# Times are in HA's timezone with an offset; --utc for UTC. The container's own clock
+# (`date`, `date -d 17:00`) is set to HA's timezone too.
 
 # What is a thing doing / what is it now?
 ha-tools state sensor.car_12v_battery_voltage --json
@@ -392,7 +397,7 @@ ha-tools trace-summary automation.x                    # run counts, latest run,
 ha-tools traces --domain script                        # stored runs (--domain automation is the default)
 ha-tools trace-watch automation.x --timeout 100s       # block until it really fires (for longer: run in background)
 
-# Editing automations safely.   [these change HA: call, fire-event, reload, lovelace save/create/delete, http set, repairs ignore, ws]
+# Editing automations safely.   [these change HA: call, fire-event, reload, lovelace save/create/delete, http set, repairs ignore, ws, label, entity, device remove, reload-entry]
 ha-tools automation show automation.x                  # the config HA has loaded right now
 ha-tools automation yaml automation.x                  # its automations.yaml block, numbered
 ha-tools config-check                                  # validate BEFORE reloading (exit 1 = invalid)
@@ -403,7 +408,16 @@ ha-tools call light turn_on '{"entity_id": "light.living_room", "brightness_pct"
 # Home Assistant itself
 ha-tools repairs                                       # Settings → Repairs: the "warnings" users mean
 ha-tools http show                                     # HTTP server settings (NOT the http: YAML)
-ha-tools ws config/label_registry/list                 # any raw WebSocket command — never write your own client
+ha-tools ws <type> '<json>'                            # any raw WebSocket command, when nothing below fits — never write your own client
+
+# Registry edits (these change HA). Labels are `ha-tools label …`, NOT raw ws.
+ha-tools label list                                    # labels: label_id, name, icon, color
+ha-tools label add light.x claude [--create]           # entity_id or device id; keeps existing labels (a label is its id or its name)
+ha-tools label remove light.x claude ; ha-tools label create "Claude" --icon mdi:robot
+ha-tools entity rename sensor.a sensor.b               # also: entity name <id> "Text", entity remove <id>, entity show <id>
+ha-tools device remove <device_id> [--entry <entry_id>]   # detaches from a config entry; HA refuses if the integration can't
+ha-tools entries [domain]                              # config entries: entry_id, domain, title, state, reason
+ha-tools reload-entry <entry_id|domain|title>          # reload one integration, report its final state (exit 1 unless loaded)
 
 # Logs. There is NO /config/home-assistant.log and the REST endpoint /api/error_log
 # returns 404 (both removed in HA 2025.11 when Core logging moved to the systemd
@@ -425,6 +439,27 @@ curl -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/core/api/sta
 
 For YAML-mode dashboards (not listed by `ha-tools lovelace list`), edit the YAML files
 in `/config` directly. See the `homeassistant-config` skill for YAML patterns.
+
+## Waiting for something
+
+`ha-tools call` waits until Home Assistant has finished the service, which for
+`automation trigger` or a script is the whole run. It stops waiting after 100s
+(`--timeout` to change it) and says the call is still running; `--no-wait`
+returns straight away. Then follow it with `ha-tools running` / `trace-stuck`.
+**Don't trigger an automation to "test" it** if it acts on real devices or
+services: its actions run for real.
+
+To wait for something:
+- **Up to about 2 hours, in this chat:** run a polling loop in the background
+  (`until <check>; do sleep 30; done`), or use the Monitor tool if you have it.
+  Don't chain foreground `sleep`s.
+- **Longer, or anything that must happen at a set time:** background jobs end
+  after 2 hours, or when the app restarts, and nothing is left behind. Create a
+  temporary Home Assistant automation instead (labelled like anything else you
+  create), name it as temporary, and tell the user it exists. Have it disable
+  itself after it runs, or remind the user to remove it.
+- The container clock is in Home Assistant's timezone, so `date -d 17:00` is
+  local time.
 
 ## Linking to Home Assistant in your replies
 

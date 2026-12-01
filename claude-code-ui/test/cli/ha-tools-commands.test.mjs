@@ -228,6 +228,38 @@ describe('states, services and the rest of the basics', () => {
     assert.equal(reqs(ha, 'call_service').length, before, 'a malformed call must not reach HA');
   });
 
+  test('call stops waiting at --timeout / --no-wait and says the call is still running', async () => {
+    // A service that takes 5s — like `automation trigger` on an automation with waits.
+    const slow = await startFakeHa({ commands: { call_service: () => new Promise((r) => setTimeout(() => r({ context: {} }), 5000)) } });
+    try {
+      const t0 = Date.now();
+      const r = await runTool('ha-tools', ['call', 'automation', 'trigger', '{"entity_id":"automation.x"}', '--timeout', '1s'], { ha: slow });
+      assert.equal(r.code, 0, r.stderr);
+      assert.ok(Date.now() - t0 < 4000, 'it must not wait for the service to finish');
+      assert.match(r.stdout, /still running in Home Assistant after 1s/);
+      assert.match(r.stdout, /ha-tools running/);
+
+      const j = await runTool('ha-tools', ['call', 'automation', 'trigger', '{"entity_id":"automation.x"}', '--no-wait', '--json'], { ha: slow });
+      assert.equal(j.code, 0, j.stderr);
+      const env = JSON.parse(j.stdout);
+      assert.equal(env.success, true);
+      assert.equal(env.data.completed, false);
+      assert.equal(env.data.waited_s, 2);
+
+      const both = await runTool('ha-tools', ['call', 'automation', 'trigger', '--no-wait', '--timeout', '5s'], { ha: slow });
+      assert.equal(both.code, 2);
+    } finally { await slow.close(); }
+  });
+
+  test('call reports HA refusing the call even with --no-wait', async () => {
+    const refusing = await startFakeHa({ commands: { call_service: () => { throw new Error('Service not found'); } } });
+    try {
+      const r = await runTool('ha-tools', ['call', 'nope', 'nope', '--no-wait'], { ha: refusing });
+      assert.notEqual(r.code, 0);
+      assert.match(r.stderr, /Service not found/);
+    } finally { await refusing.close(); }
+  });
+
   test('template renders through a subscription', async () => {
     const r = await wsc(['template', '{{ 1 + 1 }}'], { ha });
     assert.equal(r.stdout.trim(), '2');
@@ -865,6 +897,11 @@ describe('the native commands honour the same contract', () => {
       const saved = await runTool('ha-tools', ['lovelace', 'save', file, 'energy'], { ha });
       assert.equal(saved.code, 0, saved.stderr);
       assert.deepEqual(reqs(ha, 'lovelace/config/save').at(-1).config, { views: [{ title: 'Home' }] }, 'the config inside the envelope is what is saved');
+      // HA answers a save with null; that used to print as a bare "null".
+      assert.doesNotMatch(saved.stdout, /^null\s*$/);
+      assert.match(saved.stdout, /Saved dashboard "energy"/);
+      const savedJson = await runTool('ha-tools', ['lovelace', 'save', file, 'energy', '--json'], { ha });
+      assert.deepEqual(JSON.parse(savedJson.stdout).data, { saved: 'energy', views: 1 });
     } finally { await ha.close(); }
   });
 

@@ -718,6 +718,19 @@ pre:hover > .copy-btn, .copy-btn:focus { opacity: 1; }
   flex-shrink: 0;
 }
 
+/* The top of a long chat that hasn't been rendered yet (transcript.js's
+   loadEarlier) — scrolling up to it loads more on its own; tapping does too. */
+.history-more {
+  font: inherit; font-size: 12px; color: var(--accent);
+  align-self: center;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--surface-2);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 /* A background task (subagent, backgrounded shell command) finishing up after
    the model's own reply already ended — see server/lib/sessions.js's
    task_notice. Just the pill; .result-line carries everything else. */

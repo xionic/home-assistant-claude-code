@@ -72,7 +72,7 @@ export async function startFakeHa({ commands = {}, rest = {}, logs = {}, status 
   const wss = new WebSocketServer({ server: http, path: '/core/api/websocket' });
   wss.on('connection', (ws) => {
     ws.send(JSON.stringify({ type: 'auth_required', ha_version: '2026.8.1' }));
-    ws.on('message', (raw) => {
+    ws.on('message', async (raw) => {
       let msg;
       try { msg = JSON.parse(raw); } catch { return; }
 
@@ -100,7 +100,8 @@ export async function startFakeHa({ commands = {}, rest = {}, logs = {}, status 
       }
       try {
         const push = (event) => ws.send(JSON.stringify({ id: msg.id, type: 'event', event }));
-        const result = typeof handler === 'function' ? handler(msg, { push }) : handler;
+        // A handler may return a promise — e.g. a service call that takes a while.
+        const result = await (typeof handler === 'function' ? handler(msg, { push }) : handler);
         ws.send(JSON.stringify({ id: msg.id, type: 'result', success: true, result }));
       } catch (e) {
         ws.send(JSON.stringify({

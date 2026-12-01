@@ -1,6 +1,21 @@
-# Claude Code UI — Home Assistant App
+# Claude Code Chat — Home Assistant App
 
 A browser-based Claude Code interface running as an HA app. Provides a chat UI backed by the Claude Agent SDK with direct access to Home Assistant config and state.
+
+## Naming — display name vs identifiers
+
+The app was renamed from "Claude Code UI" to **Claude Code Chat**. Only the
+*display* name changed (`name:` in config.yaml, repository.yaml, page title, docs,
+logs, notification title). **Do not rename the identifiers** — doing so is a new
+app to Home Assistant and breaks every install: `slug: claude-code-ui` (keys the
+`/data` volume, options, ingress URL and `local_claude-code-ui`), the image
+`ghcr.io/xionic/claude-code-ui`, the `claude-code-ui/` directory, the notification
+tag, and the `claude_code_ui_attention` event (users' automations listen for it).
+
+An installed app keeps showing its **old** name until the next version update.
+The Supervisor copies the store's metadata into the installed record only on
+install or update. `rebuild` and `ha store reload` don't do it: the store
+listing says "Claude Code Chat" while `ha apps info` still says "Claude Code UI".
 
 ## Architecture
 
@@ -21,7 +36,7 @@ browser  ←→  WebSocket  ←→  server/lib/  ←→  @anthropic-ai/claude-ag
 - **`scripts/`** — `ha-context.sh` (writes the generated HA context to `~/.claude/ha-context.md`), `browser-capture.sh` (auth flow URL capture), and the `ha-tools` helper suite:
   - `ha-tools.sh` — dispatcher; the single entry point (see below)
   - `ha-tools.cjs` — the dispatcher: one command table loaded from `commands/`, one generated `--help`
-  - `commands/*.cjs` — every command: `basic` (states, services, templates), `registry`, `history` (history / stats / timeline / logbook …), `monitor`, `automation` (automation, config-check, reload), `lovelace`, and `traces` (automation **and script** traces, `running`, `trace-stuck`, `trace-watch`); see **ha-tools** below
+  - `commands/*.cjs` — every command: `basic` (states, services, templates), `registry` and `registry-edit` (labels, entity/device edits, config entries), `history` (history / stats / timeline / logbook …), `monitor`, `automation` (automation, config-check, reload), `lovelace`, and `traces` (automation **and script** traces, `running`, `trace-stuck`, `trace-watch`); see **ha-tools** below
   - `lib/ha-ws.cjs` — shared connect/auth/request client (and subscriptions)
   - `lib/ha-args.cjs`, `lib/ha-output.cjs`, `lib/ha-command.cjs` — argument parsing, the three output shapes, and the `--help`/usage/clock wrapper every `commands/*.cjs` command gets
   - `lib/ha-trace.cjs` — pure trace helpers (config-at-path, open steps, breadcrumbs), unit-tested
@@ -193,7 +208,7 @@ ssh -p 222 hassio@192.168.1.10 "sudo docker exec app_local_claude-code-ui ha-too
 
 To bust Docker layer cache for shell script changes, bump `ARG SCRIPTS_VER` in the Dockerfile.
 
-Rebuilding restarts the app — any in-progress Claude Code UI session on HA drops.
+Rebuilding restarts the app — any in-progress Claude Code Chat session on HA drops.
 
 ## Releasing
 
@@ -276,6 +291,7 @@ Patterns for interacting with HA at runtime:
 | **ha-tools trace-watch** | Block until an automation actually fires, then report the trace (incl. condition-blocked runs). Waits 100s by default | `$SUPERVISOR_TOKEN` auto |
 | **ha-tools lovelace** | Lovelace dashboards (list / get / save / create / delete) over WebSocket | `$SUPERVISOR_TOKEN` auto |
 | **ha-tools logs** | Core / host / Supervisor / per-app logs via the Supervisor journald endpoints | `$SUPERVISOR_TOKEN` auto |
+| **ha-tools label** / **entity** / **device** / **entries** / **reload-entry** | Registry edits (`commands/registry-edit.cjs`): labels (`label list\|create\|add\|remove` on an entity or device — by label id or name, merging because HA's update replaces the list; `--create` to make a missing one), entity rename / friendly name / remove, device remove (`remove_config_entry`; `--entry` when it has several), config-entry listing, and `reload-entry <entry_id\|domain\|title>` (refuses an ambiguous match, polls past `setup_in_progress`, exits 1 unless `loaded`) | `$SUPERVISOR_TOKEN` auto |
 | **ha-tools repairs** / **http** / **ws** | Settings → Repairs (`repairs/list_issues`, `ignore_issue`); the HTTP server settings, which since HA 2026.8 live in `.storage/http` and ignore the `http:` YAML (`http show`, `http set k=v --yes`: configure → wait out the restart → **promote**, or HA reverts it after 5 min with another restart — see `commands/system.cjs`); any raw WebSocket command | `$SUPERVISOR_TOKEN` auto |
 | **REST curl** | States, services (`/api/...`) | `Authorization: Bearer $SUPERVISOR_TOKEN` |
 | **Direct YAML edit** | YAML-mode dashboards & all config files in `/config` | file is on disk, no auth |
@@ -357,6 +373,12 @@ and `listing` / `range` / `showAge`, which opt in to `--max-items`, `--from`/`--
 - **`trace-watch` waits 100s by default**, not 15 minutes: a foreground command is cut off at
   about two minutes, so a longer default meant the agent never saw a result. For a longer wait
   it passes `--timeout` and runs the command in the background.
+- **`call` stops waiting too** (default 100s, `--timeout`, or `--no-wait` = 2s, enough to catch HA
+  refusing the call). HA answers `call_service` only when the service finishes — for `automation
+  trigger` or a script, the whole run — and a real session's trigger outlived the foreground limit,
+  was backgrounded, and became an unwatched real action. Past the wait it exits 0 with
+  `completed: false`; closing the socket does not cancel the call (HA runs WS handlers as
+  background tasks).
 
 #### Traces, scripts and running work (`commands/traces.cjs`)
 
@@ -422,8 +444,10 @@ agent believes it and spends three tool calls acting on it.
 Home Assistant's configured timezone (fetched per-run via `get_config`) with an
 explicit offset — `2026-08-12 23:27:42+01:00` — and `--utc` opts out.
 
-The container clock is **UTC and never inherits HA's timezone**, so `new Date()`
-formatting would silently shift every reported time by the user's offset. HA also
+The image's clock is UTC. `run.sh` exports `TZ` from the Supervisor's timezone
+(`bashio::info.timezone`) so the agent's own shell scripts (`date -d 17:00`) are
+local — but ha-tools never relies on that: it formats with HA's zone explicitly,
+and parses zoneless `--from`/`--to` as UTC, so a missing or stale `TZ` changes nothing. HA also
 hands out three formats depending on the API — epoch floats (history), UTC ISO
 (state attributes), local (`now()` in templates) — and an agent doing arithmetic
 across two of them gets it wrong quietly. `toMillis()` normalises all three.
@@ -637,6 +661,17 @@ need the same open channel).
   avoid. `abortRun(sessionId)` (Stop, deleting the chat) still ends it, closing
   the channel and clearing the run's `backgroundTasks`. Switching to another chat
   or starting a new one no longer ends anything.
+- **Race windows, all seen live with real turns (2026-12-01).** (1) The `result`
+  handler sets `resultSeen` and calls `maybeEndRun()` *before* awaiting
+  `getContextUsage()` — a prompt landing during that round-trip otherwise found the
+  run still in phase `'turn'`, aborted it and killed its background task. (2) Only
+  the channel *close* waits for the CLI's `idle` (`cliState`); the switch to
+  `'background'` never does. (3) The background branch uses `run.pushPrompt()`,
+  which returns false once the channel is closed (the last task ended, the CLI is
+  winding down) — the prompt then starts a new run instead of being dropped, which
+  is what silently lost a user's message. (4) A run replaced by a new prompt is
+  marked `superseded` and reports neither `aborted` nor an empty task list: those
+  arrived after the new run had started and the UI applied them to it.
 - **The stall watchdog is exempt in the background phase** — that silence is
   expected, not a stall — and logs an occasional heartbeat (~5 min) instead.
   `STALL_WARN_MS`/`STALL_CHECK_MS` (`config.js`) are overridable so a test can
@@ -754,6 +789,8 @@ Reported symptom: a response stops coming, then resumes minutes later (not a tru
   - **The `100dvh` fallback must stay reachable.** When the parent can't be read (cross-origin, no `frameElement`) the custom properties go unset, the CSS falls back to `100dvh`, and `html.viewport-unmeasured` puts `overscroll-behavior` back to `auto`. If we can't guarantee the whole app is on screen, the user has to be able to scroll the page behind us to reach it — being stranded is much worse than a swipe nudging HA.
   - Dialogs are `position: absolute` inside `#app`, not `fixed`. Fixed would size them to the iframe again and put a centred dialog's buttons below the fold. Anything else reaching for `vh` wants `var(--app-height, 100dvh)` for the same reason.
   - **Fitting the band has a sting in its tail, and `keepChromeOnScreen()` is the answer.** It works just as well when the page *above* us has been scrolled away: HA's panel page is over-tall for the same URL-bar reason, so dragging its toolbar scrolls it off the top, we re-fit into the space it vacated, and the app looks completely normal with HA's menu button gone. Before we measured, the app's own header vanished at the same time, which at least announced what had happened — the fix turned a self-correcting annoyance into a stable, invisible one. So we scroll the ancestor back to the top ourselves, **after a 200ms settle** (correcting mid-gesture wrestles the finger still on the screen), and only when the panel really is the page's whole content — an ancestor with scrolling of its own to do is left alone. Both halves are asserted in `ui.test.mjs`.
+- **A long chat opens on its tail** (`transcript.js`'s `renderHistory`). The server still sends every item, but only the last ~150 (moved back to a prompt, so a turn is never split) are rendered; the rest go on top a chunk at a time when the reader scrolls within 600px of the top, or all at once for Find (`renderFullHistory()` — Find walks the DOM, so it must see everything). `loadEarlier()` renders into a detached fragment with the append functions' carried state (`lastAssistantBubble`, `currentToolGroup`, `toolCallEls`) set aside, then pins the element that was first on screen so the reader does not move. A reconnect to the same chat keeps at least as much rendered as before, so the old `scrollTop` still points at the same place; a different chat opens at the bottom. Measured on a real 800-item chat with 4× CPU throttling: 1.7 s → 0.8 s to first paint.
+- **Reading transcripts is incremental** (`sessions.js`). `parseSession` caches each chat's items (a few, LRU) and on the next open reads only the bytes the CLI appended since, up to the last newline — a half-written line waits. A file that shrank or was replaced is parsed afresh. Lines beginning `{"type":"<not user/assistant>"` (the CLI's `api-request` bookkeeping was 17.7 MB of one 23 MB transcript) are skipped without `JSON.parse`. `sessionTitle` reads the file head in 64 KB chunks and caches the title, since the sessions list asks for every chat's title on each send. On the Pi this took the 23 MB chat from 0.95 s to parse (every switch/reconnect) and the 42-chat list from 0.8 s to a few ms; both were synchronous, blocking every other chat's events.
 - **`.chat-scroll` exists solely to anchor the ↑/↓ prompt arrows.** They can't be children of `.messages`: absolutely-positioned children of a scroll container scroll with its content.
 - Prompt-arrow visibility is driven by real scroll gestures only — `markProgrammaticScroll()` fences off the app's own scrolling (streaming, jumps) so a streamed token can't flash them on.
 

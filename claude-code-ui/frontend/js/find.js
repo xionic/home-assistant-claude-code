@@ -2,6 +2,7 @@
  * Find in chat — header search, /find, or Ctrl/Cmd+F.
  */
 import { findBar, findBtn, findClose, findCount, findInput, findNext, findPrev, messagesEl } from './dom.js';
+import { renderFullHistory } from './transcript.js';
 
 // ── Find in chat ─────────────────────────────────────────────────────────────
 export let findHits = [];
@@ -19,6 +20,8 @@ export function doFind() {
   clearFindMarks();
   const q = findInput.value;
   if (q) {
+    // A long chat opens with only its tail rendered; Find has to see all of it.
+    renderFullHistory();
     const ql = q.toLowerCase();
     const walker = document.createTreeWalker(messagesEl, NodeFilter.SHOW_TEXT);
     const nodes = [];

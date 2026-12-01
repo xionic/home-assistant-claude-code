@@ -4,6 +4,8 @@ FROM ${BUILD_FROM}
 ARG BUILD_ARCH
 
 # Install system packages (no build tools — all binaries are pre-compiled).
+# procps: uptime / ps / free for the agent. tzdata: run.sh sets TZ to Home
+# Assistant's zone, which needs the zone files.
 # Debian base (bookworm): needed so the ESPHome/PlatformIO toolchains, which are
 # glibc binaries, can run when the optional `enable_esphome` capability is used.
 RUN apt-get update \
@@ -16,11 +18,13 @@ RUN apt-get update \
         nano \
         nodejs \
         npm \
+        procps \
         python3 \
         python3-pip \
         python3-venv \
         python3-yaml \
         tree \
+        tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 # uv — used to provision a standalone Python 3.12 for the optional ESPHome venv

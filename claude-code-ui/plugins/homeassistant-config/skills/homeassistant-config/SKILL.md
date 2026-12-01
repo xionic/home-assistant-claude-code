@@ -360,9 +360,9 @@ where `success` agrees with the exit code. Commands that **change** Home Assista
 - Never ask the user for a long-lived access token — `$SUPERVISOR_TOKEN` is available automatically and is sufficient for everything above.
 
 **Times.** Every ha-tools command prints times in Home Assistant's own timezone
-with an explicit offset (`2026-08-12 23:27:42+01:00`). The container clock is
-UTC, so do not assume a bare timestamp from anywhere else is local. Pass `--utc`
-if you want UTC. Note that other sources still differ: `last_triggered` in raw
+with an explicit offset (`2026-08-12 23:27:42+01:00`). Pass `--utc` if you want
+UTC. The container clock (`TZ`) is set to Home Assistant's timezone at startup, so
+`date` and `date -d 17:00` in a shell script are local, summer time included. Note that other sources still differ: `last_triggered` in raw
 state attributes is UTC ISO, `ha-tools history --json` keeps HA's raw epoch
 floats inside `data`, and templates using `now()` return local — convert via a ha-tools command
 rather than doing the arithmetic yourself.
@@ -394,8 +394,21 @@ another way.
   `set` merges into the stable settings, waits for HA to come back, and confirms
   (promotes) the new config — HA reverts an unconfirmed one after 5 minutes,
   with another restart. Then remove the `http:` block from YAML.
-- **`ha-tools ws <type> '<json>'`** sends any raw WebSocket command (labels,
-  registries, anything without its own command). Never write your own client.
+- **Registry edits** (all change HA; each has `--help` with examples). Labels are
+  **`ha-tools label …`**, not raw ws:
+  - `label list` / `label create <name> [--icon i] [--color c]` / `label add <target> <label>… [--create]` /
+    `label remove <target> <label>…`. The target is an entity_id or a device id; a label is its
+    `label_id` or its name. HA's update *replaces* the label list — the command reads and merges, so
+    existing labels are kept. An unknown label is an error unless `--create`.
+  - `entity show|rename|name|remove <entity_id> …` — `rename` changes the entity_id (references in
+    automations/dashboards are **not** updated); `name <id> ""` clears the friendly name. A mistyped id is a clear error.
+  - `device show|remove <device_id> [--entry <entry_id>]` — HA has no plain device delete: this detaches the device
+    from one config entry (required if it has several) and only works if the integration supports it; HA's refusal is printed verbatim.
+  - `entries [domain]` lists config entries (entry_id, domain, title, state, disabled_by, reason).
+  - `reload-entry <entry_id|domain|title> [--timeout 10s]` reloads one integration instance, waits out
+    `setup_in_progress`, prints the final state and exits 1 unless it is `loaded`. Several matches: it lists them and reloads nothing.
+- **`ha-tools ws <type> '<json>'`** sends any raw WebSocket command for what has no command of its own.
+  Never write your own client.
 
 ### ⚠️ Never edit `.storage` or the database directly
 
@@ -464,6 +477,9 @@ ha-tools call climate set_temperature '{"entity_id": "climate.thermostat", "temp
 ha-tools call input_boolean turn_on '{"entity_id": "input_boolean.guest_mode"}'
 ha-tools call input_number set_value '{"entity_id": "input_number.target", "value": 42}'
 ha-tools call input_text set_value '{"entity_id": "input_text.note", "value": "hello"}'
+ha-tools call automation trigger '{"entity_id": "automation.x"}' --no-wait   # don't wait for the run (it is real!)
+# `call` waits for the service to finish — for an automation or script, the whole run —
+# but stops after 100s (--timeout 30s to change) and reports `completed: false`, still running.
 
 # Render a Jinja2 template
 ha-tools template '{{ states("sensor.temperature") | float | round(1) }}'
@@ -599,7 +615,7 @@ it is still listed in the HA developer docs, so it looks available and is not.
 ha-tools logs                             # last 100 lines of the Core log
 ha-tools logs --errors                    # only ERROR/WARNING/CRITICAL/Traceback lines
 ha-tools logs --errors -n 1000            # widen the window before filtering
-ha-tools logs self -n 200                 # THIS app's own log (the Claude Code UI server)
+ha-tools logs self -n 200                 # THIS app's own log (the Claude Code Chat server)
 ha-tools logs supervisor --errors         # Supervisor
 ha-tools logs host -n 50                  # host / systemd
 ha-tools logs app_core_mosquitto -n 50    # another app's log, by journal identifier

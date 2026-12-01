@@ -18,7 +18,7 @@
  */
 const { execute } = require('./lib/ha-command.cjs');
 
-const MODULES = ['basic', 'registry', 'history', 'monitor', 'automation', 'lovelace', 'traces', 'system'];
+const MODULES = ['basic', 'registry', 'history', 'monitor', 'automation', 'lovelace', 'traces', 'system', 'registry-edit'];
 const DEFS = {};
 for (const mod of MODULES) {
   for (const def of require(`./commands/${mod}.cjs`).commands) DEFS[def.name] = def;
@@ -32,11 +32,11 @@ const LOGS = { summary: 'Core / host / Supervisor / app logs, from the journal (
 const CATEGORIES = [
   ['Automations & scripts', ['running', 'trace-stuck', 'trace-timeline', 'trace-summary', 'traces', 'trace-latest', 'trace',
     'trace-vars', 'trace-actions', 'trace-trigger', 'trace-watch', 'automation-config', 'blueprint-inputs', 'automation']],
-  ['Change and verify', ['config-check', 'reload', 'lovelace']],
+  ['Change and verify', ['config-check', 'reload', 'reload-entry', 'lovelace']],
   ['History', ['history', 'stats', 'stats-multi', 'timeline', 'logbook', 'attrs', 'syslog', 'context']],
   ['Entities and services', ['state', 'states', 'states-filter', 'config', 'services', 'call', 'template', 'fire-event',
     'device-health', 'compare', 'ping']],
-  ['Registries', ['entities', 'devices', 'areas']],
+  ['Registries', ['entities', 'devices', 'areas', 'entries', 'label', 'entity', 'device']],
   ['Live', ['monitor', 'monitor-multi', 'analyze']],
   ['Home Assistant itself', ['repairs', 'http', 'ws']],
   ['Logs', ['logs']],
@@ -76,7 +76,7 @@ function help() {
     lines.push('');
   }
   lines.push(
-    'Times print in Home Assistant\'s timezone with an explicit offset (the container clock is UTC);',
+    'Times print in Home Assistant\'s timezone with an explicit offset (as does the container clock);',
     'pass --utc for UTC. --json is one line, {"success":…,"command":…,"data":…}, and `success`',
     'always agrees with the exit code. Traces take --domain script|automation, or a qualified id',
     '(script.foo / automation.foo). Start a trace investigation with trace-summary, trace-timeline',

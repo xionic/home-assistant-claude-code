@@ -67,9 +67,16 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
   // — aborting would kill the background work, which is the bug this exists to
   // avoid. (autoAttempts !== 0 is a headless auto-continue resume, which always
   // starts its own run.)
-  if (autoAttempts === 0 && existing?.phase === 'background') {
+  //
+  // The push can fail: once the last background task has finished, the run
+  // closes its input but stays registered (still phase 'background') until the
+  // CLI winds down — and the CLI often uses that time for a follow-up turn
+  // about the task that just ended, which can take a while. A prompt arriving
+  // then used to be pushed into the closed channel and silently dropped: the
+  // user saw their message in the chat, the model never did. Now it falls
+  // through and starts a run of its own, exactly like a prompt sent mid-turn.
+  if (autoAttempts === 0 && existing?.phase === 'background' && existing.pushPrompt(text)) {
     toSession(sessionId, { type: 'user', text }, ws);
-    existing.channel.push(text);
     log('INFO', `prompt queued into backgrounded run (waiting on ${existing.backgroundTasks.size} task(s)): promptLen=${text.length}`);
     if (model && model !== existing.model) {
       existing.model = model;
@@ -81,8 +88,12 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
     if (permissionMode) existing.permMode = permissionMode;
     return;
   }
+  if (autoAttempts === 0 && existing?.phase === 'background') {
+    log('INFO', 'backgrounded run has already closed its input — starting a new run for this prompt');
+  }
 
   if (existing) {
+    existing.superseded = true;   // its end must not be reported to the chat — see the finally block
     abortRun(sessionId);
   } else if (runningCount() >= MAX_CONCURRENT_CHATS) {
     const n = runningCount();
@@ -234,6 +245,21 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
   let failed = false;
   let runPhase = 'turn';
   let backgroundHeartbeatTicks = 0;
+  // The CLI's own idle/running/requires_action (session_state_changed). When it
+  // sends them, the channel is only closed while it is idle — never under a
+  // follow-up turn it is still taking (one per finished background task), whose
+  // tool calls would otherwise be denied inside the CLI once its stdin closed.
+  let cliState = null;
+
+  /** Queue a prompt into this run's still-open input (see the background branch
+   *  at the top of runQuery). False once the input is closed. A queued prompt
+   *  starts a turn of its own, so the channel must stay open until that turn's
+   *  `result` too — not close because an earlier turn's result was seen. */
+  run.pushPrompt = (t) => {
+    if (!channel.push(t)) return false;
+    resultSeen = false;
+    return true;
+  };
 
   const syncBackgroundTasks = (tasks) => {
     const next = new Map();
@@ -273,6 +299,12 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
       }
       return;
     }
+    // Only the CLOSE waits for idle — never the switch to 'background' above.
+    // The CLI reports idle a moment after `result`, and a prompt landing in that
+    // gap must already find the run in its background phase, or it is taken for
+    // a mid-turn prompt and aborts the run, killing the background task (seen
+    // live on the first real-turn test of this change).
+    if (sawStateEvents && cliState !== 'idle') return;
     if (runPhase === 'background') log('INFO', 'background task(s) finished; ending run');
     channel.close();
   }
@@ -341,9 +373,11 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
 
       } else if (event.type === 'system' && event.subtype === 'session_state_changed') {
         sawStateEvents = true;
+        cliState = event.state;
         vlog(`session state: ${event.state}`);
         if (event.state === 'idle') {
           notify('reply', { title: 'Claude finished', message: 'Your reply is ready.' + chatLabel(run) });
+          maybeEndRun();
         }
 
       } else if (event.type === 'system' && event.subtype === 'background_tasks_changed') {
@@ -441,13 +475,19 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
           cacheWriteTokens: event.usage?.cache_creation_input_tokens ?? 0,
           background: run.backgroundTasks.size > 0,
         });
-        await reportContextUsage(q);
         // A single streamed query can legitimately emit more than one `result`
         // — confirmed live: once for the foreground turn, then another each
         // time a background task's completion hands control back for a short
         // follow-up turn. Only close the channel once nothing is left running.
+        //
+        // Before the context-usage round-trip, not after: until maybeEndRun()
+        // runs, a run with a background task is still in phase 'turn', and a
+        // prompt arriving during that await was taken for a mid-turn prompt —
+        // it aborted the run and killed the background task (seen live, with a
+        // prompt sent right after the reply).
         resultSeen = true;
         maybeEndRun();
+        await reportContextUsage(q);
       }
     }
   } catch (err) {
@@ -485,13 +525,18 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
     // Only forget the run if it is still this one — a prompt that superseded it
     // has already registered its own under the same id.
     if (runs.get(run.sessionId) === run) runs.delete(run.sessionId);
+    const superseded = Boolean(run.superseded);
+    // A superseded run says nothing more to the chat: its end arrives after the
+    // run that replaced it has started, and 'aborted' / an empty task list would
+    // land on THAT run — the UI dropped its working indicator and send state
+    // while the new reply was still coming (seen live).
     if (run.backgroundTasks.size) {
       run.backgroundTasks = new Map();
-      emit({ type: 'background_tasks', tasks: [] });
+      if (!superseded) emit({ type: 'background_tasks', tasks: [] });
     }
     if (abortController.signal.aborted) {
-      log('INFO', `query aborted by user after ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
-      emit({ type: 'aborted' });
+      log('INFO', `query ${superseded ? 'replaced by a new prompt' : 'aborted by user'} after ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+      if (!superseded) emit({ type: 'aborted' });
     }
 
     if (!sawStateEvents && !failed && !limitHit && !abortController.signal.aborted && resultSeen) {
