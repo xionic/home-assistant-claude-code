@@ -85,7 +85,11 @@ async function getPanelUrl() {
     const res = await fetch(`${SUPERVISOR_URL}/addons/self/info`,
       { headers: { Authorization: `Bearer ${process.env.SUPERVISOR_TOKEN}` } });
     const slug = res.ok ? (await res.json())?.data?.slug : null;
-    panelUrl = slug ? `/hassio/ingress/${slug}` : null;
+    // The app's sidebar panel is served at /<slug> (its `url_path` in HA's
+    // get_panels). The old /hassio/ingress/<slug> route answers 404 on current
+    // Home Assistant — verified 2026-12-01 — so tapping a notification opened
+    // a dead page. Both forks of this repo had found and fixed it.
+    panelUrl = slug ? `/${slug}` : null;
   } catch { panelUrl = null; }
   return panelUrl;
 }

@@ -1,3 +1,6 @@
+## Unreleased
+- **Tapping a notification opens the app again.** It went to an old Home Assistant address that now shows "not found"
+
 ## 1.18.0
 - **Claude can edit the registries without writing its own WebSocket client.** New `ha-tools label` (list, create, add to or remove from an entity or device — by label name or id, keeping the labels already there), `ha-tools entity` (rename an entity_id, set its friendly name, remove it from the registry), `ha-tools device remove`, `ha-tools entries` (list integrations' config entries and their state) and `ha-tools reload-entry` (reload one integration by entry id, domain or title, wait for it to finish and report whether it ended up loaded; if the name matches several it lists them instead of guessing)
 - **A message sent just as a background task finished could be lost.** If Claude had a background task running (a watcher, a subagent) and it finished just as you sent a message, your message appeared in the chat but never reached Claude. It now always arrives. Claude's own follow-up after a background task finishes is also no longer cut off partway through, which could make its tool calls fail

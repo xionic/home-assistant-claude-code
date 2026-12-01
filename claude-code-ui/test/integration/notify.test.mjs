@@ -65,7 +65,7 @@ describe('notifications', () => {
     assert.ok(push, 'a push reached the notify service');
     const body = JSON.parse(push.body);
     assert.equal(body.data.tag, 'claude-code-ui');
-    assert.equal(body.data.clickAction, '/hassio/ingress/local_claude-code-ui');
+    assert.equal(body.data.clickAction, '/local_claude-code-ui');
     assert.ok(await until(() => ha.requests.some((r) => r.route === 'core/api/events/claude_code_ui_attention')));
   });
 
