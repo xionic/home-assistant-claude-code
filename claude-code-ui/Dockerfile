@@ -37,7 +37,9 @@ COPY server/package.json /opt/server/package.json
 RUN cd /opt/server && npm install --omit=dev
 
 # Ensure the correct glibc platform binary is installed for the target arch.
-# (Debian is glibc; the musl variants would not run here.)
+# (Debian is glibc; the musl variants would not run here.) npm installs the SDK's
+# musl build too, as an optional dependency, so delete it: ~350 MB per image
+# that could never execute (measured on aarch64, 2026-12-01).
 RUN case "${BUILD_ARCH}" in \
     aarch64) SDK_PKG="@anthropic-ai/claude-agent-sdk-linux-arm64" ;; \
     amd64)   SDK_PKG="@anthropic-ai/claude-agent-sdk-linux-x64" ;; \
@@ -45,6 +47,8 @@ RUN case "${BUILD_ARCH}" in \
     esac \
     && SDK_VER=$(node -e "console.log(require('/opt/server/node_modules/@anthropic-ai/claude-agent-sdk/package.json').version)") \
     && npm install --prefix /opt/server --no-save "${SDK_PKG}@${SDK_VER}" \
+    && rm -rf /opt/server/node_modules/@anthropic-ai/claude-agent-sdk-linux-*-musl \
+    && test -x "/opt/server/node_modules/${SDK_PKG}/claude" \
     && npm cache clean --force
 
 # Expose the Agent SDK's bundled Claude binary as the system `claude` command.

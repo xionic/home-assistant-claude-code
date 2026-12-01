@@ -1,4 +1,5 @@
 ## Unreleased
+- **About 350 MB smaller.** The image no longer includes a second copy of the Claude Code engine built for a different kind of Linux, which could never run here. Updates download faster, especially on a Raspberry Pi
 - **Tapping a notification opens the app again.** It went to an old Home Assistant address that now shows "not found"
 
 ## 1.18.0
