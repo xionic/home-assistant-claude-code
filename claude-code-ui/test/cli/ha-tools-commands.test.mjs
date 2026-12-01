@@ -30,7 +30,7 @@ const ALL_COMMANDS = [
   'syslog', 'stats', 'stats-multi', 'context', 'monitor', 'monitor-multi', 'analyze', 'running', 'traces', 'trace',
   'trace-latest', 'trace-summary', 'trace-vars', 'trace-timeline', 'trace-trigger', 'trace-actions',
   'trace-stuck', 'automation-config', 'blueprint-inputs',
-  'automation', 'config-check', 'reload', 'lovelace', 'trace-watch',
+  'automation', 'config-check', 'reload', 'lovelace', 'trace-watch', 'repairs', 'http', 'ws',
 ];
 // Deleted as duplicates, not hidden: states-json (states-filter '*'), history-full (history --full),
 // trace-debug (trace), watch (monitor). There is no old spelling to keep working.
@@ -73,6 +73,7 @@ describe('the dispatcher', () => {
     }
     const ws = await wsc(['ws', 'state', 'x.y']);
     assert.equal(ws.code, 2, 'the `ws` prefix of the old binary is gone too');
+    assert.match(ws.stderr, /did you mean `ha-tools state`/);
     assert.doesNotMatch((await wsc(['--help'])).stdout, /ha-ws-client|ha-history|states-json|trace-debug/);
   });
 

@@ -21,6 +21,12 @@ const CORE_LOG = [
 ].join('\n');
 
 const HA = {
+  commands: {
+    'repairs/list_issues': { issues: [
+      { domain: 'http', issue_id: 'yaml_still_present_after_migration', severity: 'warning', breaks_in_ha_version: '2027.2.0', ignored: false },
+      { domain: 'zha', issue_id: 'hidden_one', severity: 'warning', ignored: true },
+    ] },
+  },
   rest: {
     'core/info': { data: { version: '2026.8.1', machine: 'raspberrypi4-64' } },
     'host/info': { data: { operating_system: 'Home Assistant OS 15.0', hostname: 'homeassistant' } },
@@ -41,6 +47,7 @@ function runContext(args, { ha, env = {} } = {}) {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
         SUPERVISOR_TOKEN: TOKEN,
+        HA_TOOLS_NODE_PATH: path.join(APP_ROOT, 'node_modules'),
         ...(ha ? { HA_SUPERVISOR_URL: ha.supervisorUrl } : {}),
         ...env,
       },
@@ -91,9 +98,22 @@ describe('a healthy Home Assistant', () => {
     assert.doesNotMatch(md, /Setting up sensor/);
   });
 
+  test('lists active repair issues, which the log and config-check never show', () => {
+    const md = readFileSync(file, 'utf8');
+    assert.match(md, /- \*\*warning\*\* `http` \/ `yaml_still_present_after_migration` — breaks in 2027\.2\.0/);
+    assert.doesNotMatch(md, /hidden_one/, 'ignored issues stay hidden');
+  });
+
+  test('tells Claude never to restart Home Assistant without asking, and that http: YAML is ignored', () => {
+    const md = readFileSync(file, 'utf8');
+    assert.match(md, /Never restart Home Assistant without the user's permission/);
+    assert.match(md, /`http:` block in `configuration.yaml` is ignored since HA 2026\.8/);
+  });
+
   test('teaches the ha-tools commands Claude is expected to use', () => {
     const md = readFileSync(file, 'utf8');
-    for (const tool of ['ha-tools timeline', 'ha-tools history', 'ha-tools logs', 'ha-tools config-check']) {
+    for (const tool of ['ha-tools timeline', 'ha-tools history', 'ha-tools logs', 'ha-tools config-check',
+      'ha-tools repairs', 'ha-tools http show', 'ha-tools ws']) {
       assert.match(md, new RegExp(tool.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `context never mentions ${tool}`);
     }
   });

@@ -18,7 +18,7 @@
  */
 const { execute } = require('./lib/ha-command.cjs');
 
-const MODULES = ['basic', 'registry', 'history', 'monitor', 'automation', 'lovelace', 'traces'];
+const MODULES = ['basic', 'registry', 'history', 'monitor', 'automation', 'lovelace', 'traces', 'system'];
 const DEFS = {};
 for (const mod of MODULES) {
   for (const def of require(`./commands/${mod}.cjs`).commands) DEFS[def.name] = def;
@@ -38,6 +38,7 @@ const CATEGORIES = [
     'device-health', 'compare', 'ping']],
   ['Registries', ['entities', 'devices', 'areas']],
   ['Live', ['monitor', 'monitor-multi', 'analyze']],
+  ['Home Assistant itself', ['repairs', 'http', 'ws']],
   ['Logs', ['logs']],
 ];
 
@@ -88,6 +89,7 @@ function help() {
     '  ha-tools history sensor.temperature 6              # last 6 hours (or --days 7, --from 2026-06-01)',
     '  ha-tools config-check && ha-tools reload template --expect cover.nick_blind',
     '  ha-tools logs --errors -n 500',
+    '  ha-tools repairs                                   # the warnings Settings → Repairs shows',
   );
   return lines.join('\n');
 }

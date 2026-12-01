@@ -202,6 +202,24 @@ function logScanNote(scan) {
   return null;
 }
 
+/*
+ * Things that load fine but do nothing — check_config cannot see them because
+ * they are not errors. Advisory: they never fail the check.
+ */
+function configWarnings() {
+  const warnings = [];
+  let yaml;
+  try { yaml = fs.readFileSync(path.join(CONFIG_DIR, 'configuration.yaml'), 'utf8'); } catch { return warnings; }
+  const m = yaml.match(/^http:/m);
+  if (m) {
+    const line = yaml.slice(0, m.index).split('\n').length;
+    warnings.push(`configuration.yaml line ${line}: a top-level http: block. Since Home Assistant 2026.8 the HTTP settings ` +
+      'live in .storage/http and this YAML is IGNORED (it also raises a repair). Use `ha-tools http show` / ' +
+      '`ha-tools http set` instead, then remove the block.');
+  }
+  return warnings;
+}
+
 // config-check — validate the config HA would load. The safety step when
 // hand-editing YAML, and REST-only (there is no WebSocket equivalent), which is
 // why it used to mean hand-rolling a curl. Exits non-zero when invalid so a
@@ -214,7 +232,7 @@ function logScanNote(scan) {
 const configCheck = {
   name: 'config-check',
   usage: '[--no-log-scan]',
-  summary: 'Validate the configuration Home Assistant would load, including per-entity errors it only logs. Exits 1 if anything is wrong.',
+  summary: 'Validate the configuration Home Assistant would load, including per-entity errors it only logs. Exits 1 if anything is wrong. Repairs are separate: `ha-tools repairs`.',
   flags: { 'no-log-scan': 'bool' },
   flagHelp: { '--no-log-scan': 'trust the endpoint alone; do not read the Core log across the check' },
   ws: false,
@@ -229,9 +247,12 @@ const configCheck = {
     }
     const note = logScanNote(scan);
     if (note) result.log_scan = note;
+    const warnings = configWarnings();
+    if (warnings.length) result.warnings = warnings;
 
     if (result.result !== 'valid' || scan.errors.length) out.fail(result, { command: 'config-check', message: 'the configuration is not valid' });
     else out.data(result, { command: 'config-check' });
+    if (warnings.length && !out.isJson) for (const w of warnings) console.error(`Warning: ${w}`);
   },
 };
 

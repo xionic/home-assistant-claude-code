@@ -103,7 +103,7 @@ async function execute(def, argv, cmdName) {
     const clk = ws ? await haClock(ws, parsed.opt.utc) : clock('UTC');
     const out = outputLib.create(parsed.opt, clk);
     try {
-      await def.run({ ws, pos: parsed.pos, opt: parsed.opt, out, clock: clk, cmd });
+      await def.run({ ws, pos: parsed.pos, opt: parsed.opt, out, clock: clk, cmd, fields: parsed.fields });
     } catch (e) {
       if (e instanceof UsageError) {
         if (out.isJson) failureEnvelope(envelopeName, e.message);

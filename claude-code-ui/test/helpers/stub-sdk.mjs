@@ -135,6 +135,9 @@ async function decideTool(t, id, options, signal) {
   let outcome;
   if (hookResult.denied) {
     outcome = { behavior: 'deny', message: hookResult.reason, via: 'hook' };
+  } else if (hookResult.allowed) {
+    // A hook's allow settles the call: the real SDK does not then ask canUseTool.
+    outcome = { behavior: 'allow', via: 'hook' };
   } else if (typeof options.canUseTool === 'function') {
     const decision = await options.canUseTool(t.name, t.input || {}, {
       signal: signal || new AbortController().signal,

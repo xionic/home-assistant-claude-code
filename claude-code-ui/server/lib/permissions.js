@@ -74,6 +74,81 @@ export const ADDON_CONFIGS_HOOKS = ADDON_CONFIGS_HOOK
   ? { PreToolUse: [{ hooks: [ADDON_CONFIGS_HOOK] }] }
   : undefined;
 
+/*
+ * The restart guard: Home Assistant is never restarted (or stopped, or its host
+ * rebooted) without the user saying so, in ANY permission mode — Bypass and Auto
+ * included. A restart takes every automation, dashboard and device offline for
+ * a minute or so, and in a house that is not a reversible "tool call".
+ *
+ * It is a PreToolUse hook for the same reason the /addon_configs guard is: hooks
+ * run in every mode, and `auto` has no canUseTool. Unlike that guard it does not
+ * just deny — it puts a normal permission card in front of the user (promptUser)
+ * and turns the answer into the hook's decision, so "yes" lets the call through
+ * without a second prompt from canUseTool.
+ *
+ * The match is on the Bash command text, so it is a backstop, not a sandbox: a
+ * script file that restarts HA without naming any of these in the command line
+ * gets past it. The agent is also told, in ha-context.md and the skill, to ask
+ * before restarting; this catches the times it doesn't.
+ */
+const RESTART_PATTERNS = [
+  // Service calls: ha-tools call homeassistant restart, homeassistant.restart
+  // via REST (/api/services/homeassistant/restart), or a call_service payload.
+  [/\bha-tools(\.sh)?\b[^|;&\n]*\bcall\s+homeassistant[\s.]+(restart|stop)\b/i, 'calls homeassistant.$2'],
+  [/services\/homeassistant\/(restart|stop)\b/i, 'calls homeassistant.$1'],
+  [/["']domain["']\s*:\s*["']homeassistant["'][^}]*["']service["']\s*:\s*["'](restart|stop)["']/i, 'calls homeassistant.$1'],
+  [/["']service["']\s*:\s*["'](restart|stop)["'][^}]*["']domain["']\s*:\s*["']homeassistant["']/i, 'calls homeassistant.$1'],
+  // The Supervisor: `ha core restart`, or its REST endpoints.
+  [/\bha\s+core\s+(restart|stop|rebuild|update)\b/i, 'ha core $1'],
+  [/\bha\s+host\s+(reboot|shutdown)\b/i, 'ha host $1'],
+  [/supervisor\/core\/(restart|stop|rebuild|update)\b/i, 'Supervisor core/$1'],
+  [/supervisor\/host\/(reboot|shutdown)\b/i, 'Supervisor host/$1'],
+  // Changing the HTTP server settings restarts Home Assistant immediately.
+  [/\bha-tools(\.sh)?\b[^|;&\n]*\bhttp\s+set\b/i, 'changes the HTTP server settings, which restarts Home Assistant'],
+  [/http\/config\/configure\b/i, 'changes the HTTP server settings, which restarts Home Assistant'],
+];
+
+/** Why a Bash command would restart Home Assistant, or null if it wouldn't. */
+export function restartReason(command) {
+  if (typeof command !== 'string') return null;
+  for (const [re, why] of RESTART_PATTERNS) {
+    const m = command.match(re);
+    if (m) return why.replace(/\$(\d)/g, (_, n) => (m[n] || '').toLowerCase());
+  }
+  return null;
+}
+
+/** The PreToolUse hook; `run` is read at call time so a rekeyed chat still prompts in the right place. */
+export async function restartGuardHook(input, _toolUseID, options, run) {
+  if (input?.tool_name !== 'Bash') return { continue: true };
+  const command = input.tool_input?.command;
+  const why = restartReason(command);
+  if (!why) return { continue: true };
+
+  log('INFO', `restart guard: asking before a command that ${why}`);
+  const decision = await promptUser(run, {
+    toolName: 'Bash',
+    input: input.tool_input,
+    title: 'Restart Home Assistant?',
+    description: `This command ${why}. Home Assistant will be offline for a minute or so.`,
+    signal: options?.signal,
+    guarded: true,
+  });
+  const allowed = decision === 'allow' || decision === 'always';
+  log('INFO', `restart guard: ${allowed ? 'allowed' : decision}`);
+  return {
+    continue: true,
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: allowed ? 'allow' : 'deny',
+      permissionDecisionReason: allowed
+        ? 'The user approved restarting Home Assistant.'
+        : 'The user did not approve restarting Home Assistant. Do not restart it another way; ' +
+          'tell the user what still needs a restart and let them decide when.',
+    },
+  };
+}
+
 /**
  * PreToolUse hooks for a run: the guard, plus the question interceptor in
  * `auto`. The question interceptor is scoped to AskUserQuestion by matcher —
@@ -81,16 +156,18 @@ export const ADDON_CONFIGS_HOOKS = ADDON_CONFIGS_HOOK
  * (checking `tool_name !== 'AskUserQuestion'` and returning `{continue:true}`
  * unchanged), one more control-protocol message per call for nothing.
  */
-export function hooksFor(mode, sessionId) {
+export function hooksFor(run) {
   const pre = [];
   if (ADDON_CONFIGS_HOOK) pre.push({ hooks: [ADDON_CONFIGS_HOOK] });
-  if (mode === 'auto') {
+  // Every mode: a restart is asked about even in Bypass and Auto.
+  pre.push({ matcher: 'Bash', hooks: [(input, id, options) => restartGuardHook(input, id, options, run)] });
+  if (run.permMode === 'auto') {
     pre.push({
       matcher: 'AskUserQuestion',
-      hooks: [(input, id, options) => askQuestionHook(input, id, options, sessionId)],
+      hooks: [(input, id, options) => askQuestionHook(input, id, options, run.sessionId)],
     });
   }
-  return pre.length ? { PreToolUse: pre } : undefined;
+  return { PreToolUse: pre };
 }
 
 /**
@@ -103,7 +180,7 @@ export function hooksFor(mode, sessionId) {
  * auto-continue resume, which has no originating socket at all: the same map,
  * answerable from any tab that connects.
  */
-export const pendingPermissions = new Map();   // id → { toolName, req, resolve, sessionId }
+export const pendingPermissions = new Map();   // id → { toolName, req, resolve, sessionId, guarded }
 
 /** Resolve a prompt the user answered, from any connected tab. */
 export function resolvePermission(id, decision) {
@@ -133,13 +210,68 @@ export function resolvePromptsAllowedBy(mode, sessionId) {
   const permits = (toolName) => mode === 'bypass' || EDIT_TOOLS.has(toolName);
 
   for (const [id, entry] of pendingPermissions) {
-    if (entry.sessionId !== sessionId || !permits(entry.toolName)) continue;
+    // A guarded prompt (a Home Assistant restart) asks in every mode, so a
+    // mode switch must not answer it on the user's behalf.
+    if (entry.sessionId !== sessionId || entry.guarded || !permits(entry.toolName)) continue;
     pendingPermissions.delete(id);
     entry.resolve('allow');
     toSession(sessionId, { type: 'permission_resolved', id });
   }
   clearIfSettled();
   sessionsChanged();
+}
+
+/**
+ * Put one permission card in front of the user and wait for the answer:
+ * 'allow' | 'always' | 'deny', or 'aborted' if the call's own signal fires first.
+ *
+ * Shared by canUseTool and the restart guard (a PreToolUse hook), so a guarded
+ * call looks and behaves exactly like any other prompt: sent to every tab
+ * viewing the chat, replayed to tabs that connect later, a phone notification,
+ * and a wait that only an answer or an abort ends — a disconnecting tab does not.
+ */
+export function promptUser(run, { toolName, input, title, description, suggestions = [], signal, guarded = false }) {
+  return new Promise((resolve) => {
+    const id = randomUUID();
+    const req = {
+      type: 'permission_request',
+      id,
+      toolName,
+      input,
+      title,
+      description,
+      canAlways: suggestions.length > 0,
+      alwaysLabel: describeSuggestions(suggestions),
+      sessionId: run.sessionId,
+    };
+
+    // Sent to every tab viewing the run's chat, not just the asking tab — the
+    // prompt belongs to the run, not to whichever socket happened to be open
+    // when it was raised, exactly like askQuestion(). A tab on another chat
+    // does not see it (the sessions list flags the chat as waiting instead).
+    toSession(run.sessionId, req);
+    notify('permission', {
+      title: 'Claude needs permission',
+      message: (title || `Allow ${toolName}?`) + chatLabel(run),
+    });
+
+    // `req` is kept too (not just toolName/resolve) so a tab connecting
+    // after the prompt was raised — not just one that was open for it — can
+    // be shown the same card on replay (see ws-protocol.js's greet()).
+    pendingPermissions.set(id, { toolName, req, resolve, sessionId: run.sessionId, guarded });
+    sessionsChanged();
+    // The only things that end the wait: an answer, or the call's own abort
+    // signal (Stop, a new prompt, a session switch, or — for a backgrounded
+    // run — the whole run finally ending). A disconnecting tab does not.
+    signal?.addEventListener('abort', () => {
+      if (pendingPermissions.delete(id)) {
+        toSession(run.sessionId, { type: 'permission_resolved', id });
+        clearIfSettled();
+        sessionsChanged();
+      }
+      resolve('aborted');
+    }, { once: true });
+  });
 }
 
 /**
@@ -167,63 +299,20 @@ export function makeCanUseTool(run) {
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }
 
-    return new Promise((resolve) => {
-      const id = randomUUID();
-      // The SDK hands us `suggestions`: permission rules that would stop it
-      // asking again for this kind of call (e.g. Bash(git status:*)). Handing
-      // them straight back as `updatedPermissions` on an allow is what makes a
-      // decision stick to the *tool* rather than to this one call.
-      const suggestions = Array.isArray(options.suggestions) ? options.suggestions : [];
-      const req = {
-        type: 'permission_request',
-        id,
-        toolName,
-        input,
-        title: options.title,
-        description: options.description,
-        canAlways: suggestions.length > 0,
-        alwaysLabel: describeSuggestions(suggestions),
-        sessionId: run.sessionId,
-      };
-
-      // Sent to every tab viewing the run's chat, not just the asking tab — the
-      // prompt belongs to the run, not to whichever socket happened to be open
-      // when it was raised, exactly like askQuestion(). A tab on another chat
-      // does not see it (the sessions list flags the chat as waiting instead).
-      toSession(run.sessionId, req);
-      notify('permission', {
-        title: 'Claude needs permission',
-        message: (options.title || `Allow ${toolName}?`) + chatLabel(run),
-      });
-
-      // 'allow' (this call) | 'always' (this call + persist the rule) | 'deny'
-      const finish = (decision) => {
-        if (decision === 'always' && suggestions.length) {
-          log('INFO', `permission: always-allow ${describeSuggestions(suggestions)}`);
-          resolve({ behavior: 'allow', updatedInput: input, updatedPermissions: suggestions });
-        } else if (decision === 'always' || decision === 'allow') {
-          resolve({ behavior: 'allow', updatedInput: input });
-        } else {
-          resolve({ behavior: 'deny', message: 'Denied by user' });
-        }
-      };
-
-      // `req` is kept too (not just toolName/resolve) so a tab connecting
-      // after the prompt was raised — not just one that was open for it — can
-      // be shown the same card on replay (see ws-protocol.js's greet()).
-      pendingPermissions.set(id, { toolName, req, resolve: finish, sessionId: run.sessionId });
-      sessionsChanged();
-      // The only things that end the wait: an answer, or the call's own abort
-      // signal (Stop, a new prompt, a session switch, or — for a backgrounded
-      // run — the whole run finally ending). A disconnecting tab does not.
-      options.signal.addEventListener('abort', () => {
-        if (pendingPermissions.delete(id)) {
-          toSession(run.sessionId, { type: 'permission_resolved', id });
-          clearIfSettled();
-          sessionsChanged();
-        }
-        resolve({ behavior: 'deny', message: 'Aborted' });
-      }, { once: true });
+    // The SDK hands us `suggestions`: permission rules that would stop it
+    // asking again for this kind of call (e.g. Bash(git status:*)). Handing
+    // them straight back as `updatedPermissions` on an allow is what makes a
+    // decision stick to the *tool* rather than to this one call.
+    const suggestions = Array.isArray(options.suggestions) ? options.suggestions : [];
+    return promptUser(run, {
+      toolName, input, title: options.title, description: options.description, suggestions, signal: options.signal,
+    }).then((decision) => {
+      if (decision === 'always' && suggestions.length) {
+        log('INFO', `permission: always-allow ${describeSuggestions(suggestions)}`);
+        return { behavior: 'allow', updatedInput: input, updatedPermissions: suggestions };
+      }
+      if (decision === 'always' || decision === 'allow') return { behavior: 'allow', updatedInput: input };
+      return { behavior: 'deny', message: decision === 'aborted' ? 'Aborted' : 'Denied by user' };
     });
   };
 }

@@ -57,8 +57,10 @@ describe('with access enabled', () => {
     await c.waitFor('result');
 
     assert.equal(h.records('tool_decision').at(-1).outcome.behavior, 'allow');
-    assert.equal(h.records('query').at(-1).options.preToolUseHooks, 0,
-      'no guard to run means no per-tool-call round trip');
+    // Only the restart guard (matcher: Bash, every mode) — no /addon_configs
+    // guard, so no per-call round trip for anything that isn't a Bash command.
+    assert.equal(h.records('query').at(-1).options.preToolUseHooks, 1,
+      'no /addon_configs guard to run when access is enabled');
   });
 });
 

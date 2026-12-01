@@ -276,10 +276,23 @@ Patterns for interacting with HA at runtime:
 | **ha-tools trace-watch** | Block until an automation actually fires, then report the trace (incl. condition-blocked runs). Waits 100s by default | `$SUPERVISOR_TOKEN` auto |
 | **ha-tools lovelace** | Lovelace dashboards (list / get / save / create / delete) over WebSocket | `$SUPERVISOR_TOKEN` auto |
 | **ha-tools logs** | Core / host / Supervisor / per-app logs via the Supervisor journald endpoints | `$SUPERVISOR_TOKEN` auto |
+| **ha-tools repairs** / **http** / **ws** | Settings → Repairs (`repairs/list_issues`, `ignore_issue`); the HTTP server settings, which since HA 2026.8 live in `.storage/http` and ignore the `http:` YAML (`http show`, `http set k=v --yes`: configure → wait out the restart → **promote**, or HA reverts it after 5 min with another restart — see `commands/system.cjs`); any raw WebSocket command | `$SUPERVISOR_TOKEN` auto |
 | **REST curl** | States, services (`/api/...`) | `Authorization: Bearer $SUPERVISOR_TOKEN` |
 | **Direct YAML edit** | YAML-mode dashboards & all config files in `/config` | file is on disk, no auth |
 
 **Safety:** the agent is instructed (via `ha-context.sh` CLAUDE.md + the plugin SKILL.md) to never edit `/config/.storage/*` or the recorder DB without asking the user first — they need a restart, bypass validation, and corrupt easily.
+
+**Restarts need the user's permission — enforced, not just instructed.** `restartGuardHook` in
+`server/lib/permissions.js` is a PreToolUse hook (matcher `Bash`) registered for **every**
+mode, Bypass and Auto included. When `restartReason()` matches the command
+(`homeassistant.restart`/`stop` by `ha-tools call`, REST or a `call_service` payload; `ha
+core restart|stop|rebuild|update`; host reboot/shutdown; Supervisor `core/…`/`host/…`;
+`ha-tools http set` and `http/config/configure`), it raises an ordinary permission card via
+`promptUser()` (the same path `canUseTool` uses) and returns `allow`/`deny` from the answer
+— an `allow` from a hook means canUseTool is not asked again. These prompts are flagged
+`guarded`, so `resolvePromptsAllowedBy()` (switching to Bypass) never answers them. It
+matches command text, so it's a backstop: a script that restarts HA without naming any of
+these gets past it. The agent is also told in ha-context.md and SKILL.md to ask first.
 
 ### ha-tools
 

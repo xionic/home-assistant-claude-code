@@ -142,8 +142,7 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
   // model default applies.
   if (effort && EFFORT_LEVELS.has(effort)) opts.effort = effort;
 
-  const hooks = hooksFor(run.permMode, sessionId);
-  if (hooks) opts.hooks = hooks;
+  opts.hooks = hooksFor(run);
 
   if (run.permMode === 'auto') {
     // A model classifier approves or denies each tool — no prompts, no canUseTool.

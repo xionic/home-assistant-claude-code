@@ -327,3 +327,77 @@ describe('a tool prompt with nobody connected at all', () => {
     assert.equal(decision.outcome.behavior, 'allow');
   });
 });
+
+/*
+ * The restart guard: Home Assistant is never restarted without the user saying
+ * so — in Bypass and Auto too, where nothing else ever asks.
+ */
+describe('a command that restarts Home Assistant', () => {
+  const restart = (id) => ({ name: 'Bash', input: { command: 'ha-tools call homeassistant restart' }, id });
+  let h;
+  before(async () => {
+    h = await startServer({
+      scenario: {
+        runs: [
+          { steps: [{ tool: restart('r1') }] },
+          { steps: [{ tool: restart('r2') }] },
+          { steps: [{ tool: restart('r3') }] },
+          { steps: [{ tool: bashTool({ id: 'plain' }) }] },
+        ],
+      },
+    });
+  });
+  after(async () => { await h.stop(); });
+
+  test('asks even in bypass, and a refusal reaches the SDK as a deny', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'restart it', permissionMode: 'bypass' });
+    const req = await c.waitFor('permission_request');
+    assert.equal(req.title, 'Restart Home Assistant?');
+    assert.equal(req.canAlways, false, 'no "always" for a restart');
+
+    c.send({ type: 'permission_response', id: req.id, decision: 'deny' });
+    const d = await h.waitForRecord((r) => r.kind === 'tool_decision' && r.id === 'r1');
+    assert.equal(d.outcome.behavior, 'deny');
+    assert.equal(d.outcome.via, 'hook');
+    assert.match(d.outcome.message, /did not approve/);
+    await c.waitFor('result');
+  });
+
+  test('an approval lets it through without a second prompt', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'restart it', permissionMode: 'ask' });
+    const req = await c.waitFor('permission_request');
+    c.send({ type: 'permission_response', id: req.id, decision: 'allow' });
+    const d = await h.waitForRecord((r) => r.kind === 'tool_decision' && r.id === 'r2');
+    assert.equal(d.outcome.behavior, 'allow');
+    assert.equal(d.outcome.via, 'hook');
+    await c.waitFor('result');
+    assert.equal(c.all('permission_request').length, 1);
+  });
+
+  test('switching to bypass does not answer it for the user', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'restart it', permissionMode: 'ask' });
+    const req = await c.waitFor('permission_request');
+    c.send({ type: 'set_perm_mode', mode: 'bypass' });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(h.records('tool_decision').filter((r) => r.id === 'r3').length, 0, 'still waiting');
+    c.send({ type: 'permission_response', id: req.id, decision: 'deny' });
+    const d = await h.waitForRecord((r) => r.kind === 'tool_decision' && r.id === 'r3');
+    assert.equal(d.outcome.behavior, 'deny');
+    await c.waitFor('result');
+  });
+
+  test('an ordinary command in bypass is not asked about', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'list', permissionMode: 'bypass' });
+    const d = await h.waitForRecord((r) => r.kind === 'tool_decision' && r.id === 'plain');
+    assert.equal(d.outcome.behavior, 'allow');
+    assert.equal(c.all('permission_request').length, 0);
+  });
+});

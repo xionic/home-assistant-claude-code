@@ -8,7 +8,7 @@
  */
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeSuggestions, addonConfigsDenyHook } from '../../server/lib/permissions.js';
+import { describeSuggestions, addonConfigsDenyHook, restartReason } from '../../server/lib/permissions.js';
 import { formatQuestionDenial } from '../../server/lib/dialogs.js';
 
 describe('describeSuggestions', () => {
@@ -101,4 +101,35 @@ describe('formatQuestionDenial', () => {
       assert.match(message, /best judgement/);
     }
   });
+});
+
+describe('restartReason — what the restart guard asks about', () => {
+  const asks = [
+    ['ha-tools call homeassistant restart', 'calls homeassistant.restart'],
+    ['ha-tools call homeassistant.stop', 'calls homeassistant.stop'],
+    ['ha-tools --json call homeassistant restart \'{}\'', 'calls homeassistant.restart'],
+    ['curl -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" http://supervisor/core/api/services/homeassistant/restart', 'calls homeassistant.restart'],
+    ['ha-tools ws call_service \'{"domain":"homeassistant","service":"restart"}\'', 'calls homeassistant.restart'],
+    ['ha core restart', 'ha core restart'],
+    ['ha host reboot', 'ha host reboot'],
+    ['curl -X POST http://supervisor/core/restart', 'Supervisor core/restart'],
+    ['ha-tools http set ip_ban_enabled=true --yes', 'changes the HTTP server settings, which restarts Home Assistant'],
+    ['ha-tools ws http/config/configure \'{"config":{}}\'', 'changes the HTTP server settings, which restarts Home Assistant'],
+  ];
+  for (const [cmd, why] of asks) {
+    test(`asks: ${cmd}`, () => assert.equal(restartReason(cmd), why));
+  }
+
+  const passes = [
+    'ha-tools reload automation',
+    'grep -n homeassistant.restart /config/automations.yaml',
+    'ha-tools http show',
+    'ha-tools call light turn_on \'{"entity_id":"light.hall"}\'',
+    'ha-tools trace-timeline automation.restart_router',
+    'ha-tools http show; echo set',
+  ];
+  for (const cmd of passes) {
+    test(`does not ask: ${cmd}`, () => assert.equal(restartReason(cmd), null));
+  }
+  test('ignores a non-string', () => assert.equal(restartReason(undefined), null));
 });

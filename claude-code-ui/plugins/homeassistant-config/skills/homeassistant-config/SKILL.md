@@ -367,6 +367,36 @@ state attributes is UTC ISO, `ha-tools history --json` keeps HA's raw epoch
 floats inside `data`, and templates using `now()` return local — convert via a ha-tools command
 rather than doing the arithmetic yourself.
 
+### ⚠️ Never restart Home Assistant without the user's permission
+
+**Ask first** before `homeassistant.restart` / `homeassistant.stop`, `ha core
+restart`, a host reboot, or `ha-tools http set` (it restarts HA to apply). A
+restart takes every automation and device offline for a minute or more. Prefer
+`ha-tools reload <domain>`; if something truly needs a restart, tell the user
+and let them choose when. The app itself stops and asks the user when a command
+looks like a restart, in every permission mode — if they decline, don't look for
+another way.
+
+### Repairs, and the HTTP server settings (HA 2026.8+)
+
+- **Repairs** (Settings → Repairs) are often the "warning" a user means, and
+  appear in neither the log nor `config-check`: `ha-tools repairs` (`--json`,
+  `--all` for ignored ones; `ha-tools repairs ignore <domain> <issue_id>` only
+  if the user asks).
+- **The `http:` block in `configuration.yaml` is ignored since 2026.8** — HA
+  copied it into `.storage/http` on upgrade and raises the repair
+  `http / yaml_still_present_after_migration` while it remains. Adding
+  `ip_ban_enabled` etc. there does **nothing**. Use:
+  ```bash
+  ha-tools http show                                     # stable settings, pending config, revert time
+  ha-tools http set ip_ban_enabled=true login_attempts_threshold=5 --yes   # RESTARTS HA — ask first
+  ```
+  `set` merges into the stable settings, waits for HA to come back, and confirms
+  (promotes) the new config — HA reverts an unconfirmed one after 5 minutes,
+  with another restart. Then remove the `http:` block from YAML.
+- **`ha-tools ws <type> '<json>'`** sends any raw WebSocket command (labels,
+  registries, anything without its own command). Never write your own client.
+
 ### ⚠️ Never edit `.storage` or the database directly
 
 **Always ask the user before touching anything under `/config/.storage/` or the
@@ -412,7 +442,7 @@ Workflow for a new dashboard: `ha-tools lovelace create <url-path> "<Title>"`, t
 
 **Mode matters:**
 - **Storage mode** → use `ha-tools lovelace get`/`save` as above.
-- **YAML mode** → `save` will fail; instead edit the YAML file referenced by `lovelace:` in `/config/configuration.yaml` (commonly `/config/ui-lovelace.yaml` or files under `/config/dashboards/`). The user then reloads dashboard resources or restarts HA.
+- **YAML mode** → `save` will fail; instead edit the YAML file referenced by `lovelace:` in `/config/configuration.yaml` (commonly `/config/ui-lovelace.yaml` or files under `/config/dashboards/`). The user then reloads dashboard resources (or restarts HA — their call, never yours).
 
 ### ha-tools (WebSocket — preferred for live data)
 
