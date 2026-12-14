@@ -43,6 +43,7 @@ export const acBannerEnable = document.getElementById('ac-banner-enable');
 export const sessionsBtn    = document.getElementById('sessions-btn');
 export const sessionsPanel  = document.getElementById('sessions-panel');
 export const sessionsListEl = document.getElementById('sessions-list');
+export const sessionsSearch  = document.getElementById('sessions-search');
 export const findBtn        = document.getElementById('find-btn');
 export const findBar        = document.getElementById('find-bar');
 export const findInput      = document.getElementById('find-input');

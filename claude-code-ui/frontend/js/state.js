@@ -27,6 +27,9 @@ export const S = {
    *  chats keep running while it looks at another. */
   sessions: [],
   viewSessionId: null,
+  /** A term to find in the chat once its history arrives — set when a search
+   *  result is opened, so the reader lands on what they searched for. */
+  pendingFind: null,
 
   /** Home Assistant link targets, refreshed by the server after every run. */
   haEntities: new Set(),

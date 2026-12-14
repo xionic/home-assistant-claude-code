@@ -11,7 +11,8 @@ import { autoContinueToggle, loginBtn, loginCodeForm, loginCodeInput, loginDesc,
 import { relinkRenderedBubbles } from './links.js';
 import { announcePresence, applyNotifyState, attentionCue, showNotifyTestResult } from './notify.js';
 import { applyModelCatalog, ensureModelOption, updateCtxHint } from './model.js';
-import { renderSessions, updateSessionsBadge } from './sessions.js';
+import { handleSearchResults, renderSessions, updateSessionsBadge } from './sessions.js';
+import { showFind } from './find.js';
 import { setAutoContinueSupported } from './settings.js';
 import { hideThinking, showThinking } from './thinking.js';
 import { appendAgentReport, appendAssistantText, appendCompactedDivider, appendErrorBubble, appendInfoLine, appendResultLine, appendTaskNotice, appendToolResult, appendToolUse, appendUserBubble, endToolGroup, renderHistory } from './transcript.js';
@@ -156,6 +157,10 @@ export function handleServerMessage(msg) {
       if (!sessionsPanel.classList.contains('hidden')) renderSessions();
       break;
 
+    case 'sessions_search':
+      handleSearchResults(msg);
+      break;
+
     case 'history':
       // A different chat from the one on screen: what was waiting on an answer
       // belonged to that one. (The same chat again — a reconnect — keeps it, so a
@@ -163,6 +168,8 @@ export function handleServerMessage(msg) {
       if ((msg.sessionId || null) !== S.viewSessionId) resetPending();
       S.viewSessionId = msg.sessionId || null;
       renderHistory(msg.items || [], msg.sessionId || null);
+      // Opened from a search: land on what was searched for.
+      if (S.pendingFind) { const t = S.pendingFind; S.pendingFind = null; showFind(t); }
       S.isRunning = !!msg.running;
       if (S.isRunning) showThinking();
       // The task list itself follows right behind, in the same greeting burst

@@ -14,6 +14,7 @@ import {
   isAuthenticated, isSubscriptionAuth, startLoginFlow, loginUrl, loginProcess,
 } from './auth.js';
 import { listSessions, parseSession, deleteSession, saveActive } from './sessions.js';
+import { searchSessions, ensureIndexed } from './search.js';
 import { pendingDialogs, answerDialog } from './dialogs.js';
 import { pendingPermissions, resolvePermission, resolvePromptsAllowedBy } from './permissions.js';
 import { saveAttachments, describeAttachments } from './uploads.js';
@@ -197,6 +198,21 @@ const handlers = {
 
   sessions_list(ws) {
     sendSessions(ws);
+    // The panel is open, so a search is likely: read what's new now rather
+    // than on the first keystroke.
+    ensureIndexed().catch((e) => log('WARN', `search index: ${e?.message || e}`));
+  },
+
+  // `seq` comes back untouched: answers can arrive out of order, and the
+  // browser keeps only the one for what is in the box now.
+  sessions_search(ws, msg) {
+    const q = String(msg.q || '').slice(0, 200);
+    searchSessions(q)
+      .then((results) => send(ws, { type: 'sessions_search', seq: msg.seq, q, results }))
+      .catch((e) => {
+        log('ERROR', `session search failed: ${e?.message || e}`);
+        send(ws, { type: 'sessions_search', seq: msg.seq, q, results: [], error: true });
+      });
   },
 
   session_switch(ws, msg) {

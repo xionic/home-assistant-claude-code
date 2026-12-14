@@ -84,6 +84,15 @@ export function openFind() {
   if (findInput.value) doFind();
 }
 
+/** Find `term` and show the bar, without focusing it: arriving from a search,
+ *  the reader wants the hit on screen, not a keyboard over it. */
+export function showFind(term) {
+  findInput.value = term;
+  findBar.classList.remove('hidden');
+  findBtn.classList.add('active');
+  doFind();
+}
+
 export function closeFind() {
   clearFindMarks();
   updateFindCount();

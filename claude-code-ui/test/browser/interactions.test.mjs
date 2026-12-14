@@ -724,3 +724,66 @@ describe('the usage limits line', { skip }, () => {
 
   test('with a clean console', () => assert.deepEqual(errors, []));
 });
+
+describe('searching chats', { skip }, () => {
+  let h, browser, page, errors;
+  const filler = Array.from({ length: 40 }, (_, i) => assistantLine([{ type: 'text', text: `Filler reply number ${i}.` }]));
+  before(async () => {
+    h = await startServer({
+      sessions: {
+        'dddddddd-0000-0000-0000-000000000001': [userLine('the lights in the hall'), ...filler,
+          assistantLine([{ type: 'text', text: 'Your Zigbee coordinator dropped off the mesh.' }]), ...filler],
+        'dddddddd-0000-0000-0000-000000000002': [userLine('heating schedule'),
+          assistantLine([{ type: 'text', text: 'Set the thermostat to 19.' }])],
+      },
+      data: { 'active-session.json': { sessionId: 'dddddddd-0000-0000-0000-000000000002' } },
+    });
+    ({ browser, page, errors } = await launch(h));
+  });
+  after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
+
+  const titles = () => page.$$eval('#sessions-list .session-item .session-title', (els) => els.map((e) => e.textContent));
+
+  test('the box sits at the top of the panel and filters by what was said, not just the title', async () => {
+    await page.click('#sessions-btn');
+    await page.waitForSelector('#sessions-panel:not(.hidden) .session-item', { timeout: 5000 });
+    assert.equal((await titles()).length, 2);
+    await page.type('#sessions-search', 'zigbe');   // a prefix, and not in any title
+    await page.waitForSelector('.session-snippet mark', { timeout: 5000 });
+    assert.deepEqual(await titles(), ['the lights in the hall']);
+    assert.match(await page.$eval('.session-snippet', (el) => el.textContent), /Zigbee coordinator/);
+    assert.equal(await page.$eval('.session-snippet mark', (el) => el.textContent), 'Zigbee');
+  });
+
+  test('says so when nothing matches, and Escape clears the box', async () => {
+    await page.type('#sessions-search', 'qqq');
+    await page.waitForFunction(() => document.querySelector('.sessions-empty')?.textContent === 'No chats match.', { timeout: 5000 });
+    await page.keyboard.press('Escape');
+    assert.equal(await page.$eval('#sessions-search', (el) => el.value), '');
+    assert.equal((await titles()).length, 2);
+  });
+
+  test('opening a result lands on the match', async () => {
+    await page.type('#sessions-search', 'zigbee');
+    await page.waitForSelector('.session-snippet mark', { timeout: 5000 });
+    await page.click('.session-item');
+    await page.waitForSelector('mark.find-hit.find-current', { timeout: 5000 });
+    assert.equal(await page.$eval('#find-bar', (el) => el.classList.contains('hidden')), false);
+    assert.equal(await page.$eval('#find-input', (el) => el.value), 'zigbee');
+    // Not the bottom of a long chat: the hit itself is on screen.
+    await page.waitForFunction(() => {
+      const r = document.querySelector('mark.find-current').getBoundingClientRect();
+      const m = document.getElementById('messages').getBoundingClientRect();
+      return r.top >= m.top && r.bottom <= m.bottom;
+    }, { timeout: 5000 });
+  });
+
+  test('reopening the panel starts from the whole list', async () => {
+    await page.click('#sessions-btn');
+    await page.waitForSelector('#sessions-panel:not(.hidden) .session-item', { timeout: 5000 });
+    assert.equal(await page.$eval('#sessions-search', (el) => el.value), '');
+    assert.equal((await titles()).length, 2);
+  });
+
+  test('with a clean console', () => assert.deepEqual(errors, []));
+});

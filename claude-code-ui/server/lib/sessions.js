@@ -223,6 +223,24 @@ function readRange(file, from, to) {
   } finally { closeSync(fd); }
 }
 
+/**
+ * Hand every user/assistant line in [from, to) of a transcript to `onLine`,
+ * parsed, skipping the bookkeeping unparsed. Returns how many bytes were
+ * consumed: only up to the last newline, so a line the CLI is still writing is
+ * left for next time rather than dropped as unparseable.
+ */
+export function scanMessageLines(file, from, to, onLine) {
+  const buf = readRange(file, from, to);
+  const end = buf.lastIndexOf(0x0a) + 1;
+  for (let start = 0, nl; start < end; start = nl + 1) {
+    nl = buf.indexOf(0x0a, start);
+    if (nl - start < 2 || skipLine(buf, start, nl)) continue;
+    let obj; try { obj = JSON.parse(buf.toString('utf8', start, nl)); } catch { continue; }
+    onLine(obj);
+  }
+  return end;
+}
+
 export function parseSession(id) {
   const file = sessionFile(id);
   if (!id || !existsSync(file)) { parseCache.delete(id); return []; }
@@ -234,19 +252,8 @@ export function parseSession(id) {
     entry = { ino: st.ino, size: 0, offset: 0, items: [], toolNames: new Map() };
   }
   if (st.size > entry.offset) {
-    const buf = readRange(file, entry.offset, st.size);
-    // Only up to the last newline: a line the CLI is still writing is left for
-    // next time rather than dropped as unparseable.
-    const end = buf.lastIndexOf(0x0a) + 1;
-    if (end > 0) {
-      for (let start = 0, nl; start < end; start = nl + 1) {
-        nl = buf.indexOf(0x0a, start);
-        if (nl - start < 2 || skipLine(buf, start, nl)) continue;
-        let obj; try { obj = JSON.parse(buf.toString('utf8', start, nl)); } catch { continue; }
-        entry.items.push(...lineToItems(obj, entry.toolNames));
-      }
-      entry.offset += end;
-    }
+    entry.offset += scanMessageLines(file, entry.offset, st.size,
+      (obj) => entry.items.push(...lineToItems(obj, entry.toolNames)));
   }
   entry.size = st.size;
   parseCache.delete(id);
