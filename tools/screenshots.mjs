@@ -149,16 +149,20 @@ const scenario = {
 
 // Older chats, so the Sessions list looks lived in.
 const DAY = 24 * hour * 1000;
+// Each has a reply, so a search has something to find besides titles.
 const OLD = {
-  'a1b2c3d4-0000-4000-8000-000000000001': ['Why did the heating come on at 3am?', 2 * DAY],
-  'a1b2c3d4-0000-4000-8000-000000000002': ['Tidy up the kitchen dashboard', 3 * DAY],
-  'a1b2c3d4-0000-4000-8000-000000000003': ['Add a low-battery alert for door sensors', 6 * DAY],
+  'a1b2c3d4-0000-4000-8000-000000000001': ['Why did the heating come on at 3am?', 2 * DAY,
+    "The heating came on for the boiler's frost protection: climate.hallway read 6.8 °C at 02:57, below its 7 °C floor, so it ran for twenty minutes. Nothing is wrong."],
+  'a1b2c3d4-0000-4000-8000-000000000002': ['Tidy up the kitchen dashboard', 3 * DAY,
+    'Done. The kitchen view now has the blinds, the under-cabinet lights and the oven power. I moved the heating card to the main view with the other thermostats.'],
+  'a1b2c3d4-0000-4000-8000-000000000003': ['Add a low-battery alert for door sensors', 6 * DAY,
+    'Added automation.door_sensor_low_battery. It notifies your phone when any door sensor drops below 15%, once a day at 18:00.'],
 };
 
 // ── Drive it ────────────────────────────────────────────────────────────────
 const sup = await fakeSupervisor();
-const sessions = Object.fromEntries(Object.entries(OLD).map(([id, [title]]) =>
-  [id, [userLine(title), assistantLine([{ type: 'text', text: 'Sure.' }])]]));
+const sessions = Object.fromEntries(Object.entries(OLD).map(([id, [title, , reply]]) =>
+  [id, [userLine(title), assistantLine([{ type: 'text', text: reply }])]]));
 const h = await startServer({
   scenario,
   sessions,
@@ -253,6 +257,11 @@ try {
   await page.click('#sessions-btn');
   await page.waitForSelector('#sessions-panel:not(.hidden)');
   await shot('sessions.png');
+
+  // Scene 5 — searching every chat: a title hit, then a passing mention.
+  await page.type('#sessions-search', 'heating');
+  await page.waitForSelector('.session-snippet mark', { timeout: 5000 });
+  await shot('search.png');
 } finally {
   await browser.close();
   await h.stop();

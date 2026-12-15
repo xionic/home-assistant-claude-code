@@ -88,6 +88,14 @@ describe('searchSessions', () => {
     assert.deepEqual(r.words, ['boiler']);
   });
 
+  test('the snippet never repeats the title, and is empty if the title was the only match', async () => {
+    write('a', [user('heating schedule'), reply('I moved the heating to 06:30.')]);
+    write('b', [user('heating is noisy'), reply('Bleed the radiators.')]);
+    const byId = Object.fromEntries((await searchSessions('heating')).map((r) => [r.id, r.snippet]));
+    assert.equal(byId.a, 'I moved the heating to 06:30.');
+    assert.equal(byId.b, '');
+  });
+
   test('follows appends, replacements and deletions', async () => {
     write('a', [user('first message')]);
     assert.deepEqual(await ids('porch'), []);

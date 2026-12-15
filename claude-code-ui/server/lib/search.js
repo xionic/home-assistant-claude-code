@@ -130,14 +130,18 @@ function expand(term) {
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** A slice of text around the first place any of `words` starts a word. */
-function snippetFor(entry, words, phrase) {
+/** A slice of text around the first place any of `words` starts a word —
+ *  never from the message that is the chat's title, which the list already
+ *  shows, highlighted. A chat that matched only there gets no snippet. */
+function snippetFor(entry, words, phrase, title) {
   const alts = [...words].sort((a, b) => b.length - a.length).map(escapeRe).join('|');
   const re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${alts})`, 'u');
+  const head = title.replace(/…$/, '');
+  const docs = entry.docs.filter((d) => !(d.user && d.text.startsWith(head)));
   // The whole query as typed, then the user's own words, then Claude's.
-  const pick = (phrase && entry.docs.find((d) => d.lower.includes(phrase)))
-    || entry.docs.find((d) => d.user && re.test(d.lower))
-    || entry.docs.find((d) => re.test(d.lower));
+  const pick = (phrase && docs.find((d) => d.lower.includes(phrase)))
+    || docs.find((d) => d.user && re.test(d.lower))
+    || docs.find((d) => re.test(d.lower));
   if (!pick) return '';
   const at = phrase && pick.lower.includes(phrase) ? pick.lower.indexOf(phrase) : pick.lower.search(re);
   let from = Math.max(0, at - SNIPPET_BEFORE);
@@ -185,13 +189,13 @@ export async function searchSessions(query) {
     if (terms.length > 1 && entry.docs.some((d) => d.lower.includes(phrase))) score += 3;
     // A gentle nudge towards recent chats, enough to break near-ties.
     score += 1 / (1 + (now - r.updatedAt) / (30 * 86400e3));
-    hits.push({ id: r.id, score, matched });
+    hits.push({ id: r.id, score, matched, title: r.title });
   }
 
   hits.sort((a, b) => b.score - a.score);
   return hits.slice(0, MAX_RESULTS).map((h) => {
     const entry = index.get(h.id);
-    return { id: h.id, snippet: snippetFor(entry, h.matched, terms.length > 1 ? phrase : null), words: [...h.matched] };
+    return { id: h.id, snippet: snippetFor(entry, h.matched, terms.length > 1 ? phrase : null, h.title), words: [...h.matched] };
   });
 }
 

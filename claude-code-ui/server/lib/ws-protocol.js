@@ -148,6 +148,11 @@ function sendNotifyState(ws) {
     send(ws, { type: 'notify_state', ...notifier.notifySettings, services }));
 }
 
+/** Bring the search index up to date in the background (it yields between files). */
+function warmSearch() {
+  ensureIndexed().catch((e) => log('WARN', `search index: ${e?.message || e}`));
+}
+
 /** Everything the browser may send. One entry per message type. */
 const handlers = {
   auth_check(ws) {
@@ -198,9 +203,7 @@ const handlers = {
 
   sessions_list(ws) {
     sendSessions(ws);
-    // The panel is open, so a search is likely: read what's new now rather
-    // than on the first keystroke.
-    ensureIndexed().catch((e) => log('WARN', `search index: ${e?.message || e}`));
+    warmSearch();
   },
 
   // `seq` comes back untouched: answers can arrive out of order, and the
@@ -297,6 +300,9 @@ export function attach(wss) {
     ws.viewSessionId = runtime.lastViewedSessionId;
 
     greet(ws);
+    // Building the search index from cold takes ~3 s on a Pi for 60 MB of
+    // chats. Start it now, so it's ready before anyone opens the panel to search.
+    warmSearch();
 
     ws.on('message', (raw) => {
       let msg;
