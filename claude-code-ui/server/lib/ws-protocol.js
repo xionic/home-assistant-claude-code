@@ -13,7 +13,7 @@ import { connections, send, broadcast } from './broadcast.js';
 import {
   isAuthenticated, isSubscriptionAuth, startLoginFlow, loginUrl, loginProcess,
 } from './auth.js';
-import { listSessions, parseSession, deleteSession, saveActive } from './sessions.js';
+import { listSessions, parseSession, deleteSession, saveActive, isSessionId } from './sessions.js';
 import { searchSessions, ensureIndexed } from './search.js';
 import { pendingDialogs, answerDialog } from './dialogs.js';
 import { pendingPermissions, resolvePermission, resolvePromptsAllowedBy } from './permissions.js';
@@ -169,7 +169,12 @@ const handlers = {
   },
 
   prompt(ws, msg) {
-    if (Array.isArray(msg.attachments) && msg.attachments.length) {
+    // Anything but a string is a client bug; with no text and nothing attached
+    // there is nothing to send. (A missing `text` once crashed the whole server.)
+    if (typeof msg.text !== 'string') msg.text = '';
+    const attaching = Array.isArray(msg.attachments) && msg.attachments.length > 0;
+    if (!msg.text.trim() && !attaching) return;
+    if (attaching) {
       msg.text = describeAttachments(msg.text, saveAttachments(msg.attachments));
     }
     delete msg.attachments;   // do not carry the base64 payload any further
@@ -186,7 +191,7 @@ const handlers = {
       view(ws, sessionId);
       send(ws, { type: 'session', id: sessionId });
     }
-    runQuery(ws, { ...msg, sessionId, isNew });
+    return runQuery(ws, { ...msg, sessionId, isNew });
   },
 
   abort(ws) {
@@ -219,12 +224,14 @@ const handlers = {
   },
 
   session_switch(ws, msg) {
+    if (!isSessionId(msg.id)) return;
     view(ws, msg.id);
     sendView(ws);
     broadcastSessions();
   },
 
   session_delete(_ws, msg) {
+    if (!isSessionId(msg.id)) return;
     abortRun(msg.id);
     autoContinue.cancel('session-deleted', msg.id);
     autoContinue.clearLimitOffer('session-deleted', msg.id);
@@ -309,10 +316,14 @@ export function attach(wss) {
       try { msg = JSON.parse(raw); } catch { return; }
       const handler = handlers[msg.type];
       if (!handler) return;
+      const failed = (e) => log('ERROR', `handling ${msg.type} failed: ${e?.message || e}`);
       try {
-        handler(ws, msg);
+        // An async handler's failure is a rejected promise, which the try
+        // cannot see — and an unhandled rejection ends the process.
+        const r = handler(ws, msg);
+        if (r && typeof r.catch === 'function') r.catch(failed);
       } catch (e) {
-        log('ERROR', `handling ${msg.type} failed: ${e?.message || e}`);
+        failed(e);
       }
     });
 

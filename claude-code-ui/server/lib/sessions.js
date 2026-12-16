@@ -14,6 +14,15 @@ import { STORE_DIR, ACTIVE_FILE } from './config.js';
 import { runtime } from './state.js';
 import { writeFileAtomic } from './atomic-write.js';
 
+/**
+ * Whether `id` can name a chat: Claude Code's ids are UUIDs, and nothing that
+ * reaches the store from a browser may carry a dot or a slash — `../x` would
+ * otherwise read or delete `x.jsonl` anywhere on the volume.
+ */
+export function isSessionId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(id);
+}
+
 export function sessionFile(id) {
   return path.join(STORE_DIR, `${id}.jsonl`);
 }
@@ -332,6 +341,7 @@ export function listSessions() {
 }
 
 export function deleteSession(id) {
+  if (!isSessionId(id)) return false;
   parseCache.delete(id);
   titleCache.delete(id);
   try { unlinkSync(sessionFile(id)); return true; }

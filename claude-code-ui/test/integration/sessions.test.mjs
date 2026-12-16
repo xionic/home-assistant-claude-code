@@ -250,3 +250,42 @@ describe('persisted MCP servers', () => {
     }
   });
 });
+
+// What a browser sends is not trusted to be well-formed: one bad message must
+// not take every chat down, and a chat id must not reach outside the store.
+describe('malformed messages', () => {
+  let h;
+  before(async () => { h = await startServer({}); });
+  after(async () => { await h.stop(); });
+
+  test('a prompt with no text, or text that is not a string, starts nothing and crashes nothing (BH-006)', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    for (const msg of [{ type: 'prompt' }, { type: 'prompt', text: 42 }, { type: 'prompt', text: null, attachments: 'x' }, { type: 'prompt', text: '   ' }]) {
+      c.send(msg);
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(h.records('query').length, 0, 'nothing was started');
+    assert.equal(h.proc.exitCode, null, 'the server is still running');
+    const res = await h.get('/');
+    assert.equal(res.status, 200);
+    // …and an ordinary prompt still works afterwards.
+    c.send({ type: 'prompt', text: 'still here?' });
+    await c.waitFor('result');
+  });
+
+  test('a chat id with a path in it reads and deletes nothing outside the store (BH-007)', async () => {
+    const outside = path.join(h.root, 'outside.jsonl');
+    writeFileSync(outside, JSON.stringify(userLine('OUTSIDE THE STORE')) + '\n');
+    const rel = path.relative(h.store, outside).replace(/\.jsonl$/, '');
+    const c = await h.connect();
+    await c.waitFor('history');
+    const before = c.messages.length;
+    c.send({ type: 'session_switch', id: rel });
+    c.send({ type: 'session_delete', id: rel });
+    await new Promise((r) => setTimeout(r, 300));
+    const seen = JSON.stringify(c.messages.slice(before));
+    assert.ok(!seen.includes('OUTSIDE THE STORE'), 'nothing read from outside the store');
+    assert.ok(existsSync(outside), 'nothing deleted outside the store');
+  });
+});
