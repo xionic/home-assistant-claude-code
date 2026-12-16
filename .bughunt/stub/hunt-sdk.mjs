@@ -106,7 +106,6 @@ export function query({ prompt, options = {} }) {
     yield { type: 'system', subtype: 'session_state_changed', state: 'running', session_id: sessionId };
     const [cmd, ...rest] = text.split(/\s+/);
     const arg = text.slice(cmd.length).trim();
-    let throwAfter = null;
 
     if (cmd === '!tool') {
       const name = rest[0] || 'Bash';
@@ -151,7 +150,7 @@ export function query({ prompt, options = {} }) {
       yield { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt, utilization: 1,
         unifiedWindows: { five_hour: { utilization: 1, resetsAt, status: 'rejected' }, seven_day: { utilization: 0.4, resetsAt: resetsAt + 86400 * 3, status: 'allowed' } } } };
       yield { type: 'result', subtype: 'success', total_cost_usd: 0, num_turns: 1, usage: {} };
-      throwAfter = `Claude Code returned an error result: You've hit your session limit · resets ${new Date(resetsAt * 1000).toISOString()}`;
+      throw new Error( `Claude Code returned an error result: You've hit your session limit · resets ${new Date(resetsAt * 1000).toISOString()}`);
     } else if (cmd === '!usage') {
       const f = (parseFloat(rest[0]) || 15) / 100, s = (parseFloat(rest[1]) || 19) / 100;
       const now = Math.floor(Date.now() / 1000);
@@ -195,7 +194,6 @@ export function query({ prompt, options = {} }) {
     ctxTokens += 800;
     yield { type: 'result', subtype: 'success', total_cost_usd: 0.01, num_turns: 1,
       usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
-    if (throwAfter) throw new Error(throwAfter);
     yield { type: 'system', subtype: 'session_state_changed', state: 'idle', session_id: sessionId };
   }
 

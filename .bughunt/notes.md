@@ -35,3 +35,12 @@ the sessions list and search all read real files.
   previous journey left on screen.
 - `ws` comes from `claude-code-ui/node_modules` (the adapter's `j.ws()`); a
   probe in /tmp has to `createRequire` from `claude-code-ui/package.json`.
+- **Offline emulation (`page.offline`) does not drop an open WebSocket.** To
+  simulate a phone losing its socket, wrap `WebSocket` with
+  `Page.addScriptToEvaluateOnNewDocument` and close it by hand (see
+  `journeys/answered-elsewhere-while-away.journey.mjs`).
+- **A refused/limit test leaves state behind**: `auto-continue.json` keeps the
+  offer, and the banner shows on whichever chat opens next (BH-004). Start
+  journeys with `#new-session-btn` and don't assert "no banner" elsewhere.
+- **BH-006's journey kills the server** and restarts it in `finally`; keep that
+  if you edit it, or every later journey in the run fails.
