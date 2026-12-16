@@ -5,7 +5,7 @@
 import { S } from './state.js';
 import { appendLimitNotice, hideAcBanner, refreshBgTasksStrip, showAcBanner } from './banners.js';
 import { clearScreen } from './commands.js';
-import { setStatus, updateSendBtn } from './composer.js';
+import { restoreRefusedPrompt, setStatus, updateSendBtn } from './composer.js';
 import { closePermission, dropDialog, resetPending, showPermissionPrompt, showUserDialog } from './dialogs.js';
 import { autoContinueToggle, loginBtn, loginCodeForm, loginCodeInput, loginDesc, loginScreen, loginTitle, loginUrlEl, loginUrlSect, loginWaiting, modelSelect, permModeSelect, sessionsPanel, wsUrl } from './dom.js';
 import { relinkRenderedBubbles } from './links.js';
@@ -303,6 +303,7 @@ export function handleServerMessage(msg) {
       // Every chat slot is busy — nothing was started. Say so, and give the
       // unsent text back rather than losing it.
       hideThinking();
+      restoreRefusedPrompt();
       appendErrorBubble(msg.message);
       S.isRunning = false;
       updateSendBtn();

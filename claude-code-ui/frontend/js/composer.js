@@ -3,7 +3,7 @@
  * keyboard shortcuts.
  */
 import { S } from './state.js';
-import { attachments, clearAttachments, fileToDataURL } from './attachments.js';
+import { addFiles, attachments, clearAttachments, fileToDataURL } from './attachments.js';
 import { SEND_ICON, STOP_ICON, UI_COMMANDS, clearScreen, hideCmdMenu, showHelp, showUsage } from './commands.js';
 import { inputForm, permModeSelect, promptInput, sendBtn, statusDot } from './dom.js';
 import { openFind } from './find.js';
@@ -69,7 +69,8 @@ inputForm.onsubmit = async (e) => {
   if (readFailed) appendErrorBubble(`${readFailed} attachment${readFailed > 1 ? 's' : ''} could not be read and ${readFailed > 1 ? 'were' : 'was'} skipped.`);
   if (!payload.length && !text) { updateSendBtn(); return; }   // nothing usable to send
 
-  appendUserBubble(text, undefined, bubbleAtts);
+  const bubble = appendUserBubble(text, undefined, bubbleAtts);
+  lastSent = { text, files: pending.map((a) => a.file), bubble };
   scrollBottom(true);   // sending a prompt re-pins to the bottom
   promptInput.value = '';
   localStorage.removeItem('draft');
@@ -91,6 +92,29 @@ inputForm.onsubmit = async (e) => {
     effort: localStorage.getItem('effort') || undefined,
   }));
 };
+
+// What this tab sent last, until the server either runs it or refuses it — so
+// a refusal (every chat slot busy) can hand it back rather than losing it.
+let lastSent = null;
+
+/**
+ * The server refused the last prompt (`run_refused`): nothing was started, so
+ * take back the bubble that said it was sent, and put the text and attachments
+ * back in the box — unless something new has been typed there meanwhile, which
+ * is not ours to overwrite.
+ */
+export function restoreRefusedPrompt() {
+  const sent = lastSent;
+  lastSent = null;
+  if (!sent) return;
+  sent.bubble?.remove();
+  if (hasDraft()) return;
+  promptInput.value = sent.text;
+  if (sent.text) localStorage.setItem('draft', sent.text);
+  if (sent.files.length) addFiles(sent.files);
+  resizeTextarea();
+  updateSendBtn();
+}
 
 export function doNewSession() {
   clearScreen();

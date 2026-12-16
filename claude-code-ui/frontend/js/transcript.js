@@ -65,6 +65,7 @@ export function appendUserBubble(text, ts, atts) {
   addTime(div, ts);
   target.appendChild(div);
   scrollBottom();
+  return div;
 }
 
 export function appendAssistantText(text, ts) {

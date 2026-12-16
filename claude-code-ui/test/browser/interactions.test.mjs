@@ -884,3 +884,33 @@ describe('searching chats', { skip }, () => {
     assert.deepEqual(errors, []);
   });
 });
+
+// Every chat slot busy: the prompt is refused and nothing starts. What I wrote
+// comes back to the box instead of vanishing with it. BH-002.
+describe('a prompt refused by the chat limit', { skip }, () => {
+  let h, browser, page, errors;
+  before(async () => {
+    h = await startServer({
+      env: { MAX_CONCURRENT_CHATS: '1' },
+      scenario: { runs: [{ steps: [{ text: 'working on it' }, { sleep: 20000 }] }] },
+    });
+    ({ browser, page, errors } = await launch(h));
+  });
+  after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
+
+  test('gives the text back, and takes back the bubble that said it was sent', async () => {
+    await page.type('#prompt-input', 'first chat, keeps running');
+    await page.click('#send-btn');
+    await page.waitForFunction(() => document.querySelector('#messages').innerText.includes('working on it'), { timeout: 5000 });
+
+    await page.click('#new-session-btn');
+    await page.type('#prompt-input', 'my carefully written prompt');
+    await page.click('#send-btn');
+    await page.waitForFunction(() => document.querySelector('#messages').innerText.includes('already running'), { timeout: 5000 });
+
+    assert.equal(await page.$eval('#prompt-input', (e) => e.value), 'my carefully written prompt');
+    assert.equal(await page.evaluate(() => localStorage.getItem('draft')), 'my carefully written prompt', 'survives a reload too');
+    assert.ok(!(await page.$eval('#messages', (e) => e.innerText)).includes('my carefully written prompt'), 'no bubble for a prompt that never ran');
+    assert.deepEqual(errors, []);
+  });
+});
