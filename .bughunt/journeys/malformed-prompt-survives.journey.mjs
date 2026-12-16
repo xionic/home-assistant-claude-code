@@ -1,7 +1,6 @@
 // One malformed message from any client must not take every chat down with it.
 export default {
   description: 'a prompt message with no text does not crash the server',
-  knownBug: 'BH-006',
   async run(j) {
     try {
       await j.step('send {type: prompt} with no text', async () => {

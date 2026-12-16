@@ -2,7 +2,6 @@
 // match", never "Searching…" for ever.
 export default {
   description: 'a search query over 200 characters still gets an answer',
-  knownBug: 'BH-005',
   async run(j) {
     const { page } = j;
     await j.step('open the sessions panel', async () => {

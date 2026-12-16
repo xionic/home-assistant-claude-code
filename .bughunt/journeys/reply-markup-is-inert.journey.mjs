@@ -2,7 +2,6 @@
 // reply — or in what I typed — must render as text or safe HTML, never run.
 export default {
   description: 'HTML/script in a reply or a prompt never executes, live or after reload',
-  knownBug: 'BH-003',
   async run(j) {
     const { page } = j;
     const ran = `window.__xss || null`;

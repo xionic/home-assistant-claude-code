@@ -44,3 +44,16 @@ the sessions list and search all read real files.
   journeys with `#new-session-btn` and don't assert "no banner" elsewhere.
 - **BH-006's journey kills the server** and restarts it in `finally`; keep that
   if you edit it, or every later journey in the run fails.
+- **A probe that leaves a permission card or question unanswered leaves its run
+  open**, and three of those hit the chat cap: later prompts are refused and a
+  journey "times out" waiting for a card. Answer/abort in the probe, or
+  `runs.mjs restart <id>` before the next one.
+- `!steps` tool calls end with no "Done with X." text — wait for `Done ·` (the
+  result line) instead.
+- Stub gaps: Stop while a question is open still lets the stub finish its turn
+  (its `tool()` ignores the abort after `canUseTool`); no `compact_boundary`
+  line is written to the transcript, so compaction can't be checked after reload.
+- **Another session may be fixing bugs from the ledger while you hunt.** Check
+  `git log` before blaming a journey: a "known bug" journey that suddenly passes
+  or times out differently may be a fix landing (BH-007's server now ignores a
+  bad id instead of answering, so the old `waitFor('history')` hung).

@@ -2,7 +2,6 @@
 // come back to the composer (the handler's own comment promises it).
 export default {
   description: 'a prompt refused by the concurrency cap is given back, not lost',
-  knownBug: 'BH-002',
   async run(j) {
     const { page } = j;
     const busy = [];
