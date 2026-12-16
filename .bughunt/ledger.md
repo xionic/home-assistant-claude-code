@@ -16,20 +16,6 @@
 - **Suggested fix:** only mark stale if the run failed before producing anything / on the CLI's unknown-session error; tell the user when a new chat starts.
 - **Repro:** `journeys/error-keeps-the-chat.journey.mjs`
 
-### BH-001 — Answered/dead prompts stay open after a reconnect (medium)
-- **Found:** 2026-12-16, hunt (whole app)
-- **What:** a permission card / question answered on another device while this tab was disconnected, or one lost to a server restart, stays shown (or in the strip) after reconnect; answering it does nothing. Reload fixes.
-- **Cause:** `claude-code-ui/frontend/js/connection.js:168` keeps `pendingPerms`/`pendingDialogs` on a same-chat `history` without reconciling with the replay.
-- **Suggested fix:** drop pending entries the greeting doesn't replay.
-- **Repro:** `journeys/answered-elsewhere-while-away.journey.mjs`
-
-### BH-004 — Limit offer banner shows on other chats; its button schedules nothing there (medium)
-- **Found:** 2026-12-16, hunt (whole app)
-- **What:** after a limit in chat A, New chat / switching keeps the banner; "Resume automatically" there enables the toggle but schedules no resume.
-- **Cause:** `claude-code-ui/frontend/js/connection.js:164,195` never hide the banner; `claude-code-ui/server/lib/auto-continue.js:163` looks up the offer by the viewed chat.
-- **Suggested fix:** hide the banner and clear `S.limitOffer` on `cleared` / another chat's `history`.
-- **Repro:** `journeys/limit-offer-stays-with-its-chat.journey.mjs`
-
 ### BH-010 — Same-header questions: Claude gets the second answer for both (medium)
 - **Found:** 2026-12-16, hunt (whole app, second pass)
 - **Cause:** answers keyed by `header`: `claude-code-ui/frontend/js/dialogs.js:273`, `claude-code-ui/server/lib/dialogs.js:36`.
@@ -49,6 +35,22 @@
 - **Repro:** `journeys/background-phase-same-after-reload.journey.mjs`
 
 ## Closed
+
+### BH-001 — Answered/dead prompts stay open after a reconnect (medium)
+- **Found:** 2026-12-16, hunt (whole app)
+- **What:** a permission card / question answered on another device while this tab was disconnected, or one lost to a server restart, stays shown (or in the strip) after reconnect; answering it does nothing. Reload fixes.
+- **Cause:** `claude-code-ui/frontend/js/connection.js:168` keeps `pendingPerms`/`pendingDialogs` on a same-chat `history` without reconciling with the replay.
+- **Suggested fix:** drop pending entries the greeting doesn't replay.
+- **Repro:** `journeys/answered-elsewhere-while-away.journey.mjs`
+- **Fixed:** 2026-12-16, e7ab024 — `history.pending` lists what is still waiting; a same-chat reconnect drops the rest
+
+### BH-004 — Limit offer banner shows on other chats; its button schedules nothing there (medium)
+- **Found:** 2026-12-16, hunt (whole app)
+- **What:** after a limit in chat A, New chat / switching keeps the banner; "Resume automatically" there enables the toggle but schedules no resume.
+- **Cause:** `claude-code-ui/frontend/js/connection.js:164,195` never hide the banner; `claude-code-ui/server/lib/auto-continue.js:163` looks up the offer by the viewed chat.
+- **Suggested fix:** hide the banner and clear `S.limitOffer` on `cleared` / another chat's `history`.
+- **Repro:** `journeys/limit-offer-stays-with-its-chat.journey.mjs`
+- **Fixed:** 2026-12-16, 6e2a425 — the banner is cleared on `cleared` and every `history`; the server replays it for the right chat
 
 ### BH-002 — Prompt refused by the chat cap loses its text (medium)
 - **Found:** 2026-12-16, hunt (whole app)

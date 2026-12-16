@@ -10,7 +10,6 @@ const cardShown = `[...document.querySelectorAll('#permission-overlay,#dialog-ov
 
 export default {
   description: 'a prompt answered on another device while this tab was disconnected is gone when it reconnects',
-  knownBug: 'BH-001',
   async run(j) {
     const { page } = j;
     let other, req;

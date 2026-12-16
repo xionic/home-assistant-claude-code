@@ -3,7 +3,6 @@
 const banner = `(() => { const b = document.querySelector('#auto-continue-banner'); return !!b.offsetParent; })()`;
 export default {
   description: 'the limit offer is shown only on the chat that hit the limit',
-  knownBug: 'BH-004',
   async run(j) {
     const { page } = j;
     await j.step('hit a limit in a new chat', async () => {
