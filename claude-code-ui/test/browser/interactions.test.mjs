@@ -969,3 +969,73 @@ describe('the usage-limit offer', { skip }, () => {
     assert.deepEqual(errors, []);
   });
 });
+
+// A phone backgrounds the app (its socket drops) and the prompt is answered on
+// another device meanwhile. Coming back must not leave the answered card up —
+// nor one that died with a server restart. BH-001.
+describe('a prompt answered elsewhere while this tab was away', { skip }, () => {
+  let h, browser, page, errors;
+  before(async () => {
+    h = await startServer({
+      scenario: { runs: [
+        { steps: [bash('away1', 'ls /config'), { text: 'Listed it.' }] },
+        { steps: [{ tool: { name: 'AskUserQuestion', id: 'awayq', input: { questions: [
+          { header: 'Room', question: 'Which room?', options: [{ label: 'Hall' }, { label: 'Kitchen' }] }] } } },
+        { text: 'Noted.' }] },
+      ] },
+    });
+    browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+    page = await browser.newPage();
+    errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    // A socket this test can drop, and keep down, like a phone in a pocket.
+    await page.evaluateOnNewDocument(() => {
+      window.__socks = []; window.__asleep = false;
+      const W = window.WebSocket;
+      window.WebSocket = class extends W {
+        constructor(url, p) { super(window.__asleep ? 'ws://127.0.0.1:9/' : url, p); window.__socks.push(this); }
+      };
+    });
+    await page.goto(h.baseUrl, { waitUntil: 'networkidle0' });
+  });
+  after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
+
+  const cardShown = () => page.evaluate(() =>
+    [...document.querySelectorAll('#permission-overlay, #dialog-overlay')].some((e) => !e.classList.contains('hidden')));
+  const stripShown = () => page.$eval('#question-strip', (e) => !e.classList.contains('hidden'));
+
+  async function answerWhileAway(prompt, kind, answer) {
+    await page.type('#prompt-input', prompt);
+    await page.click('#send-btn');
+    await page.waitForFunction(() => [...document.querySelectorAll('#permission-overlay, #dialog-overlay')]
+      .some((e) => !e.classList.contains('hidden')), { timeout: 5000 });
+    const other = await h.connect();
+    const req = await other.waitFor(kind);
+    await page.evaluate(() => { window.__asleep = true; window.__socks.forEach((s) => s.close()); });
+    await page.waitForFunction(() => document.querySelector('#status-dot').className.includes('disconnected'), { timeout: 5000 });
+    other.send(answer(req.id));
+    await other.waitFor((m) => m.type === 'result' && other.messages.indexOf(m) > other.messages.indexOf(req));
+    await page.evaluate(() => { window.__asleep = false; });
+    // (The stub writes no transcript, so the replayed history is empty: wait
+    // for the reconnect itself, then for its greeting to land.)
+    await page.waitForFunction(() => /\bconnected\b/.test(document.querySelector('#status-dot').className)
+      && !document.querySelector('#status-dot').className.includes('disconnected'), { timeout: 10000 });
+    await new Promise((r) => setTimeout(r, 500));
+    await other.close();
+  }
+
+  test('a permission prompt', async () => {
+    await answerWhileAway('list the config', 'permission_request',
+      (id) => ({ type: 'permission_response', id, decision: 'allow' }));
+    assert.equal(await cardShown(), false, 'the answered card is gone');
+    assert.equal(await stripShown(), false, 'and so is the strip');
+  });
+
+  test('a question', async () => {
+    await answerWhileAway('which room?', 'user_dialog',
+      (id) => ({ type: 'user_dialog_response', id, result: { answers: { 'Which room?': 'Hall' } } }));
+    assert.equal(await cardShown(), false);
+    assert.equal(await stripShown(), false);
+    assert.deepEqual(errors, []);
+  });
+});

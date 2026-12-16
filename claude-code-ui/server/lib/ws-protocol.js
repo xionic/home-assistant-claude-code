@@ -67,6 +67,14 @@ function sendView(ws) {
     // `running` so the UI can show "finishing up in the background" rather
     // than either idle or the ordinary thinking indicator.
     background: !!run && run.backgroundTasks.size > 0,
+    // Every question and permission prompt still waiting in this chat. They are
+    // replayed right behind this message; the list lets a tab that already
+    // shows some (a reconnect) drop the ones answered elsewhere while it was
+    // away, or lost with a restart, instead of keeping a dead card up.
+    pending: [
+      ...[...pendingDialogs].filter(([, d]) => d.sessionId === id).map(([pid]) => pid),
+      ...[...pendingPermissions].filter(([, e]) => e.sessionId === id).map(([pid]) => pid),
+    ],
   });
   if (run?.backgroundTasks.size) {
     send(ws, { type: 'background_tasks', sessionId: id, tasks: [...run.backgroundTasks.values()] });

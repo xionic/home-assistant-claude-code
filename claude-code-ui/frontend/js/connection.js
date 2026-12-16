@@ -6,7 +6,7 @@ import { S } from './state.js';
 import { appendLimitNotice, hideAcBanner, refreshBgTasksStrip, showAcBanner } from './banners.js';
 import { clearScreen } from './commands.js';
 import { restoreRefusedPrompt, setStatus, updateSendBtn } from './composer.js';
-import { closePermission, dropDialog, resetPending, showPermissionPrompt, showUserDialog } from './dialogs.js';
+import { closePermission, dropDialog, reconcilePending, resetPending, showPermissionPrompt, showUserDialog } from './dialogs.js';
 import { autoContinueToggle, loginBtn, loginCodeForm, loginCodeInput, loginDesc, loginScreen, loginTitle, loginUrlEl, loginUrlSect, loginWaiting, modelSelect, permModeSelect, sessionsPanel, wsUrl } from './dom.js';
 import { relinkRenderedBubbles } from './links.js';
 import { announcePresence, applyNotifyState, attentionCue, showNotifyTestResult } from './notify.js';
@@ -166,6 +166,7 @@ export function handleServerMessage(msg) {
       // belonged to that one. (The same chat again — a reconnect — keeps it, so a
       // question set aside stays set aside.)
       if ((msg.sessionId || null) !== S.viewSessionId) resetPending();
+      else if (Array.isArray(msg.pending)) reconcilePending(msg.pending);
       // A usage-limit banner belongs to the chat that hit the limit. The server
       // replays it right behind this history if this is that chat, so clear
       // whatever another chat left up rather than let it follow us here (BH-004).

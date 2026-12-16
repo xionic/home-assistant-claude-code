@@ -315,6 +315,18 @@ export function resetPending() {
   refreshQuestionStrip();
 }
 
+// Reconnected to the same chat: the server says which requests are still
+// waiting (`history.pending`). Anything else this tab holds was answered on
+// another tab while this one was disconnected, or died with a server restart —
+// close it, rather than leave a card up that answers nothing. What is still
+// pending keeps its place, including a question set aside.
+export function reconcilePending(liveIds) {
+  const live = new Set(liveIds);
+  for (const id of [...pendingPerms.keys()]) if (!live.has(id)) closePermission(id);
+  for (const id of [...pendingDialogs.keys()]) if (!live.has(id)) dropDialog(id);
+  refreshQuestionStrip();
+}
+
 // The request is gone — answered, skipped, or cancelled by the server.
 export function dropDialog(id) {
   pendingDialogs.delete(id);
