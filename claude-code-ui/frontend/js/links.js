@@ -7,6 +7,7 @@
  */
 import { S } from './state.js';
 import { messagesEl } from './dom.js';
+import { escapeHtml, sanitizeTree } from './safe-html.js';
 
 // ── Home Assistant deep links ────────────────────────────────────────────────
 // The server sends the real entity ids (so we never link something that doesn't
@@ -148,8 +149,21 @@ export function fixAnchorTargets(root) {
   }
 }
 
+// Raw HTML in markdown is printed as text, never parsed — see safe-html.js.
+let markedConfigured = false;
+function parseMarkdown(raw) {
+  if (!markedConfigured) {
+    // `<br>` alone passes: Claude uses it for line breaks inside table cells.
+    marked.use({ renderer: { html: ({ text }) => (/^<br\s*\/?>$/i.test(text.trim()) ? '<br>' : escapeHtml(text)) } });
+    markedConfigured = true;
+  }
+  const tpl = document.createElement('template');
+  tpl.innerHTML = marked.parse(raw);   // inert: a <template> runs nothing and loads nothing
+  return sanitizeTree(tpl.content);
+}
+
 export function renderMarkdown(el, raw) {
-  el.innerHTML = marked.parse(raw);
+  el.replaceChildren(parseMarkdown(raw));
   linkifyEntities(el);
   fixAnchorTargets(el);
   el.querySelectorAll('pre').forEach(addCopyButton);

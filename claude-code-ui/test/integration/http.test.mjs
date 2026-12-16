@@ -26,6 +26,27 @@ describe('with debug off', () => {
     assert.match(res.text, /<title>/i);
   });
 
+  // The page is same-origin with Home Assistant's frontend (ingress), so the
+  // policy is what stops a slip in the markdown sanitiser running anything. BH-003.
+  test('the app is served with a script-only-from-here policy', async () => {
+    for (const p of ['/', '/app.js', '/some/deep/link']) {
+      const res = await fetch(h.baseUrl + p);
+      const csp = res.headers.get('content-security-policy') || '';
+      assert.match(csp, /script-src 'self'(;|$)/, `${p}: ${csp}`);
+      assert.match(csp, /object-src 'none'/);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    }
+  });
+
+  test('an uploaded .html file is served sandboxed, so it cannot run here', async () => {
+    writeFileSync(path.join(h.dataDir, 'uploads', 'evil.html'), '<script>parent.x=1</script>');
+    const res = await fetch(h.baseUrl + '/uploads/evil.html');
+    assert.equal(res.status, 200);
+    const csp = res.headers.get('content-security-policy') || '';
+    assert.match(csp, /sandbox/);
+    assert.match(csp, /default-src 'none'/);
+  });
+
   test('has no diagnostic routes at all', async () => {
     for (const route of ['/diag', '/diag/config', '/diag/sesslist', '/diag/conv']) {
       const res = await h.get(route);

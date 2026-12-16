@@ -42,6 +42,7 @@ import { ensureUploadDir, cleanupUploads } from './lib/uploads.js';
 import { refreshHaLinks } from './lib/ha-links.js';
 import { registerDiagRoutes } from './lib/diag.js';
 import { attach } from './lib/ws-protocol.js';
+import { appSecurityHeaders, uploadSecurityHeaders } from './lib/security-headers.js';
 import { runQuery } from './lib/run-query.js';
 import * as autoContinue from './lib/auto-continue.js';
 import * as notifier from './lib/notify.js';
@@ -52,10 +53,11 @@ const app = express();
 const server = createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
+app.use(appSecurityHeaders);   // CSP: nothing on this origin runs as script but our own files
 app.use(express.static(FRONTEND_DIR));
 
 ensureUploadDir();
-app.use('/uploads', express.static(UPLOAD_DIR));
+app.use('/uploads', uploadSecurityHeaders, express.static(UPLOAD_DIR));
 
 // Only when the `debug` app option is on. Otherwise these routes do not exist
 // and the requests fall through to the SPA below.

@@ -787,3 +787,63 @@ describe('searching chats', { skip }, () => {
 
   test('with a clean console', () => assert.deepEqual(errors, []));
 });
+
+// Claude repeats what it read — a log line, an entity name a device chose, a
+// web page — and this page is same-origin with Home Assistant's frontend. So
+// markup in a reply is shown, never run (frontend/js/safe-html.js). BH-003.
+describe('markup in a reply', { skip }, () => {
+  let h, browser, page, errors;
+  const hostile = [
+    'Here is <img src=x onerror="window.__xss=1"> and <script>window.__xss=2</script> and <svg onload="window.__xss=5"></svg>',
+    '[click](javascript:window.__xss=3) and <a href="javascript:window.__xss=4">raw link</a>',
+    'Add a <ha-card> element. **bold** and [docs](https://www.home-assistant.io/)',
+    '| a | b |\n|---|---|\n| one<br>two | 2 |',
+  ].join('\n\n');
+  before(async () => {
+    const id = '0b9a5e7e-3f43-4c1e-9d3a-5a1f7c2e8d01';
+    h = await startServer({
+      scenario: { runs: [{ steps: [{ text: hostile.replace('ha-card', 'ha-tile') }] }] },
+      sessions: { [id]: [userLine('show me'), assistantLine([{ type: 'text', text: hostile }])] },
+      data: { 'active-session.json': { sessionId: id } },
+    });
+    ({ browser, page, errors } = await launch(h));
+  });
+  after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
+
+  const check = async (tag) => {
+    await new Promise((r) => setTimeout(r, 300));   // an <img onerror> fires once the load fails
+    assert.equal(await page.evaluate(() => window.__xss ?? null), null, 'nothing executed');
+    const r = await page.evaluate(() => {
+      const m = document.querySelector('#messages');
+      return {
+        text: m.innerText,
+        scripts: m.querySelectorAll('script, svg, img[onerror], [onload]').length,
+        jsLinks: [...m.querySelectorAll('a[href]')].filter((a) => /^\s*javascript:/i.test(a.getAttribute('href'))).length,
+        bold: m.querySelectorAll('strong').length,
+        docs: [...m.querySelectorAll('a[href^="https://www.home-assistant.io"]')].length,
+        cellBreak: m.querySelectorAll('td br').length,
+      };
+    });
+    assert.equal(r.scripts, 0);
+    assert.equal(r.jsLinks, 0);
+    assert.match(r.text, /<img src=x onerror=/, 'raw HTML is shown as text');
+    assert.ok(r.text.includes(`Add a <${tag}> element`), 'an unknown tag is shown, not swallowed');
+    assert.equal(r.bold, 1, 'markdown still renders');
+    assert.equal(r.docs, 1, 'https links survive');
+    assert.equal(r.cellBreak, 1, '<br> in a table cell still breaks the line');
+  };
+
+  test('read back from a saved transcript', async () => {
+    await page.waitForFunction(() => document.querySelector('#messages').innerText.includes('ha-card'), { timeout: 5000 });
+    await check('ha-card');
+  });
+
+  test('live, as it streams in', async () => {
+    await page.click('#new-session-btn');
+    await page.type('#prompt-input', 'show me');
+    await page.click('#send-btn');
+    await page.waitForFunction(() => document.querySelector('#messages').innerText.includes('ha-tile'), { timeout: 5000 });
+    await check('ha-tile');
+    assert.deepEqual(errors, []);
+  });
+});
