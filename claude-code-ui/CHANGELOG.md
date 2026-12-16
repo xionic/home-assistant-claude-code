@@ -10,6 +10,7 @@
 - **One malformed message can no longer stop every chat.** A message to the app with no text in it crashed the whole server, ending every running reply; it is now ignored. Chat names sent by the browser are also checked, so they can only ever refer to a saved chat
 - **A long search no longer hangs.** Typing or pasting more than 200 characters into the chat search left it on "Searching…" for ever
 - **A message refused because too many chats are running is no longer lost.** Your text and attachments go back into the message box, ready to send again once a chat finishes. Before, the box was emptied and the message was gone
+- **The usage-limit banner stays with the chat that hit the limit.** It used to follow you to other chats and new ones, where its Resume automatically button turned the setting on without scheduling anything, so the stopped chat never carried on
 
 ## 1.18.0
 - **Claude can edit the registries without writing its own WebSocket client.** New `ha-tools label` (list, create, add to or remove from an entity or device — by label name or id, keeping the labels already there), `ha-tools entity` (rename an entity_id, set its friendly name, remove it from the registry), `ha-tools device remove`, `ha-tools entries` (list integrations' config entries and their state) and `ha-tools reload-entry` (reload one integration by entry id, domain or title, wait for it to finish and report whether it ended up loaded; if the name matches several it lists them instead of guessing)

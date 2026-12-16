@@ -914,3 +914,58 @@ describe('a prompt refused by the chat limit', { skip }, () => {
     assert.deepEqual(errors, []);
   });
 });
+
+// A usage limit stopped one chat. Its "Resume automatically" offer is that
+// chat's: on any other, pressing it scheduled nothing at all. BH-004.
+describe('the usage-limit offer', { skip }, () => {
+  let h, browser, page, errors;
+  const LIMITED = 'limited-chat', OTHER = 'other-chat';
+  before(async () => {
+    h = await startServer({
+      sessions: {
+        [LIMITED]: [userLine('Rewrite every automation')],
+        [OTHER]: [userLine('Tidy the dashboard')],
+      },
+      data: {
+        'active-session.json': { sessionId: LIMITED },
+        'auto-continue.json': { enabled: false, pending: null, offer: {
+          resetsAt: Math.floor(Date.now() / 1000) + 3600, rateLimitType: 'five_hour',
+          model: null, effort: null, permissionMode: 'ask', attempts: 1, sessionId: LIMITED } },
+      },
+    });
+    ({ browser, page, errors } = await launch(h));
+  });
+  after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
+
+  const bannerShown = () => page.$eval('#auto-continue-banner', (b) => !b.classList.contains('hidden'));
+  const openChat = async (title) => {
+    await page.click('#sessions-btn');
+    await page.waitForSelector('#sessions-panel:not(.hidden)', { timeout: 5000 });
+    const rows = await page.$$('#sessions-list .session-title');
+    for (const r of rows) {
+      if ((await r.evaluate((e) => e.textContent)).includes(title)) { await r.click(); break; }
+    }
+    await page.waitForFunction((t) => document.querySelector('#messages').innerText.includes(t), { timeout: 5000 }, title);
+    await new Promise((r) => setTimeout(r, 200));   // the replay follows the history
+  };
+
+  test('is shown on the chat that hit the limit', async () => {
+    await page.waitForFunction(() => document.querySelector('#messages').innerText.includes('Rewrite every'), { timeout: 5000 });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await bannerShown(), true);
+  });
+
+  test('is not shown on another chat, and is back on returning', async () => {
+    await openChat('Tidy the dashboard');
+    assert.equal(await bannerShown(), false);
+    await openChat('Rewrite every automation');
+    assert.equal(await bannerShown(), true);
+  });
+
+  test('is not shown on a new chat', async () => {
+    await page.click('#new-session-btn');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(await bannerShown(), false);
+    assert.deepEqual(errors, []);
+  });
+});

@@ -166,6 +166,11 @@ export function handleServerMessage(msg) {
       // belonged to that one. (The same chat again — a reconnect — keeps it, so a
       // question set aside stays set aside.)
       if ((msg.sessionId || null) !== S.viewSessionId) resetPending();
+      // A usage-limit banner belongs to the chat that hit the limit. The server
+      // replays it right behind this history if this is that chat, so clear
+      // whatever another chat left up rather than let it follow us here (BH-004).
+      S.limitOffer = null;
+      hideAcBanner();
       S.viewSessionId = msg.sessionId || null;
       renderHistory(msg.items || [], msg.sessionId || null);
       // Opened from a search: land on what was searched for.
@@ -195,6 +200,8 @@ export function handleServerMessage(msg) {
     case 'cleared':
       S.viewSessionId = null;
       resetPending();
+      S.limitOffer = null;     // a new chat has hit no limit (see 'history')
+      hideAcBanner();
       clearScreen();
       S.isRunning = false;
       S.backgroundTasks = [];
