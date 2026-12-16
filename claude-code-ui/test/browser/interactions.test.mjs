@@ -847,3 +847,40 @@ describe('markup in a reply', { skip }, () => {
     assert.deepEqual(errors, []);
   });
 });
+
+describe('searching chats', { skip }, () => {
+  let h, browser, page, errors;
+  before(async () => {
+    h = await startServer({
+      sessions: {
+        'aaaa-1': [userLine('Why is the porch light on?'), assistantLine([{ type: 'text', text: 'The quokka automation turned it on.' }])],
+        'aaaa-2': [userLine('Tidy the dashboard')],
+      },
+    });
+    ({ browser, page, errors } = await launch(h));
+    await page.click('#sessions-btn');
+    await page.waitForSelector('#sessions-panel:not(.hidden)', { timeout: 5000 });
+  });
+  after(async () => { if (browser) await browser.close(); if (h) await h.stop(); });
+
+  const listText = () => page.$eval('#sessions-list', (e) => e.innerText);
+  const search = async (q) => {
+    await page.$eval('#sessions-search', (e) => { e.value = ''; });
+    await page.type('#sessions-search', q);
+  };
+
+  test("finds a chat by Claude's words, not only its title", async () => {
+    await search('quokka');
+    await page.waitForFunction(() => document.querySelector('#sessions-list').innerText.includes('porch light'), { timeout: 5000 });
+    assert.ok(!(await listText()).includes('Tidy the dashboard'));
+  });
+
+  // The server caps a query at 200 characters and echoes the capped one; the
+  // answer used to be discarded for not matching the box. BH-005.
+  test('a query longer than the server keeps still gets an answer', async () => {
+    await search('q'.repeat(201));
+    await page.waitForFunction(() => !document.querySelector('#sessions-list').innerText.includes('Searching'), { timeout: 5000 });
+    assert.match(await listText(), /No chats match/);
+    assert.deepEqual(errors, []);
+  });
+});

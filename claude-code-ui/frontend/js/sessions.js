@@ -63,18 +63,23 @@ function sendSearch() {
   clearTimeout(searchTimer);
   searchTimer = null;
   if (!query || !S.ws || !S.isConnected) return;
-  S.ws.send(JSON.stringify({ type: 'sessions_search', q: query, seq: ++searchSeq }));
+  S.ws.send(JSON.stringify({ type: 'sessions_search', q: query, seq: searchSeq }));
 }
 
 /** The server's answer to a search; anything but the latest is stale. */
 export function handleSearchResults(msg) {
-  if (msg.seq !== searchSeq || msg.q !== query) return;
-  serverResults = { seq: msg.seq, q: msg.q, results: Array.isArray(msg.results) ? msg.results : [] };
+  // Matched on `seq` alone: the server may normalise `q` (it caps it at 200
+  // characters), so its echo is not always the box's text — comparing the two
+  // left a long query on "Searching…" for ever. setQuery() bumps `seq`, so an
+  // answer to anything but what is in the box now is still discarded.
+  if (msg.seq !== searchSeq) return;
+  serverResults = { seq: msg.seq, q: query, results: Array.isArray(msg.results) ? msg.results : [] };
   if (!sessionsPanel.classList.contains('hidden')) renderSessions();
 }
 
 function setQuery(q) {
   query = q.trim();
+  searchSeq++;            // whatever is in flight answers a different query now
   serverResults = null;
   clearTimeout(searchTimer);
   searchTimer = query ? setTimeout(sendSearch, SEARCH_DELAY_MS) : null;
@@ -207,6 +212,7 @@ export function openSessions() {
   // Each opening starts from the whole list.
   sessionsSearch.value = '';
   query = '';
+  searchSeq++;
   serverResults = null;
   renderSessions();
   sessionsPanel.classList.remove('hidden');

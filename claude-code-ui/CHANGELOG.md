@@ -8,6 +8,7 @@
 - **Tapping a notification opens the app again.** It went to an old Home Assistant address that now shows "not found"
 - **Text in Claude's replies can no longer run as code.** If a reply contained HTML (for example a log line or a web page Claude was quoting), the app drew it as real page content, and some of it could run as script inside Home Assistant's page. HTML in a reply is now shown as plain text, links can only go to normal web addresses, and the app tells the browser to refuse any script it didn't ship itself
 - **One malformed message can no longer stop every chat.** A message to the app with no text in it crashed the whole server, ending every running reply; it is now ignored. Chat names sent by the browser are also checked, so they can only ever refer to a saved chat
+- **A long search no longer hangs.** Typing or pasting more than 200 characters into the chat search left it on "Searching…" for ever
 
 ## 1.18.0
 - **Claude can edit the registries without writing its own WebSocket client.** New `ha-tools label` (list, create, add to or remove from an entity or device — by label name or id, keeping the labels already there), `ha-tools entity` (rename an entity_id, set its friendly name, remove it from the registry), `ha-tools device remove`, `ha-tools entries` (list integrations' config entries and their state) and `ha-tools reload-entry` (reload one integration by entry id, domain or title, wait for it to finish and report whether it ended up loaded; if the name matches several it lists them instead of guessing)
