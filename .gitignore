@@ -1,0 +1,5 @@
+
+# bug hunt per-run output
+.bughunt/reports/
+.bughunt/shots/
+.bughunt/runs/
