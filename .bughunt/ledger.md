@@ -2,12 +2,15 @@
 
 ## Open
 
+## Closed
+
 ### BH-008 — Switching a running chat to Plan approves every tool without asking (high)
 - **Found:** 2026-12-16, hunt (whole app, second pass)
 - **What:** Ask run, pick Plan mid-run (or a follow-up joins with Plan selected): the next Bash/Write runs with no card.
 - **Cause:** `claude-code-ui/server/lib/permissions.js:300-302` auto-allows all but ExitPlanMode in plan, trusting the SDK's read-only restriction, which only exists when the run *started* in plan (`run-query.js:166`); a live switch never calls `q.setPermissionMode()`.
 - **Suggested fix:** `setPermissionMode` on the live query, or only auto-allow when the run started in plan.
 - **Repro:** `journeys/plan-switch-still-asks.journey.mjs`
+- **Closed:** 2026-12-19 — fixed in 4777026; journey passes
 
 ### BH-009 — An error in a later turn moves the next message to a new chat (high)
 - **Found:** 2026-12-16, hunt (whole app, second pass)
@@ -15,26 +18,28 @@
 - **Cause:** `claude-code-ui/server/lib/run-query.js:519-523`; client swaps id silently at `frontend/js/connection.js:94`.
 - **Suggested fix:** only mark stale if the run failed before producing anything / on the CLI's unknown-session error; tell the user when a new chat starts.
 - **Repro:** `journeys/error-keeps-the-chat.journey.mjs`
+- **Closed:** 2026-12-19 — fixed in 1c47223; journey passes
 
 ### BH-010 — Same-header questions: Claude gets the second answer for both (medium)
 - **Found:** 2026-12-16, hunt (whole app, second pass)
 - **Cause:** answers keyed by `header`: `claude-code-ui/frontend/js/dialogs.js:273`, `claude-code-ui/server/lib/dialogs.js:36`.
 - **Suggested fix:** answers in question order; quote the question in the reply to Claude.
 - **Repro:** `journeys/question-answers-stay-apart.journey.mjs`
+- **Closed:** 2026-12-19 — fixed in d0691da; journey passes
 
 ### BH-011 — Attachments vanish on reload; bubble shows the internal attachment note (medium)
 - **Found:** 2026-12-16, hunt (whole app, second pass)
 - **Cause:** `claude-code-ui/server/lib/uploads.js:57` rewrites the stored prompt; `sessions.js` `lineToItems` never parses it back.
 - **Suggested fix:** parse the note into an attachments list in `lineToItems` and render thumbnails/chips.
 - **Repro:** `journeys/attachments-survive-reload.journey.mjs`
+- **Closed:** 2026-12-19 — fixed in 158cf27; journey passes
 
 ### BH-012 — Reload during a background task shows "Working…" + Stop; live shows neither (low)
 - **Found:** 2026-12-16, hunt (whole app, second pass)
 - **Cause:** `claude-code-ui/frontend/js/connection.js:173-174` ignores `history.background`; live `result` clears `isRunning`, so no Stop in the background phase.
 - **Suggested fix:** one rule for both: no thinking indicator in the background phase, but Stop still reachable.
 - **Repro:** `journeys/background-phase-same-after-reload.journey.mjs`
-
-## Closed
+- **Closed:** 2026-12-19 — fixed in 77df9a4; journey passes
 
 ### BH-001 — Answered/dead prompts stay open after a reconnect (medium)
 - **Found:** 2026-12-16, hunt (whole app)
