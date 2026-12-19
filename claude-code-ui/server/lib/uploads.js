@@ -61,3 +61,30 @@ export function describeAttachments(text, saved) {
     `[The user attached ${saved.length} file${saved.length > 1 ? 's' : ''}. ` +
     `Use the Read tool to view ${saved.length > 1 ? 'them' : 'it'}:\n${list}]`;
 }
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|heic|heif|bmp|avif)$/i;
+const NOTE_RE = /(?:^|\n\n)\[The user attached \d+ files?\. Use the Read tool to view (?:them|it):\n((?:- [^\n]+(?:\n|(?=\])))+)\]\s*$/;
+
+/**
+ * The inverse of describeAttachments(): a stored prompt split back into what
+ * the user typed and what they attached. The CLI stores the rewritten prompt,
+ * so without this a reloaded chat showed the note to Claude (with server
+ * paths) in place of the thumbnails (BH-011). Only files in the upload
+ * directory become attachments; the display name is the saved name without
+ * its `<time>-<id>-` prefix (the browser's own name isn't kept).
+ */
+export function splitAttachmentNote(text, uploadDir = UPLOAD_DIR) {
+  if (typeof text !== 'string') return { text, attachments: [] };
+  const m = text.match(NOTE_RE);
+  if (!m) return { text, attachments: [] };
+  const attachments = [];
+  for (const line of m[1].split('\n')) {
+    const p = line.replace(/^- /, '').trim();
+    if (!p || path.dirname(p) !== uploadDir) continue;
+    const fname = path.basename(p);
+    const name = fname.replace(/^\d+-[0-9a-f]{8}-/, '');
+    attachments.push({ name, url: `uploads/${fname}`, isImage: IMAGE_EXT.test(fname) });
+  }
+  if (!attachments.length) return { text, attachments: [] };
+  return { text: text.slice(0, m.index).trim(), attachments };
+}

@@ -28,6 +28,7 @@ import { runtime } from './state.js';
 import { send, broadcast, toSession } from './broadcast.js';
 import { runs, staleSessions, getRun, runningCount, abortRun, rekey, chatLabel, sessionsChanged } from './runs.js';
 import { isAuthError, isSubscriptionAuth } from './auth.js';
+import { splitAttachmentNote } from './uploads.js';
 import { saveActive, sessionTitle, isQuestionAnswer, parseTaskNotification, truncateOutput } from './sessions.js';
 import { hooksFor, makeCanUseTool, setRunMode } from './permissions.js';
 import { askQuestion } from './dialogs.js';
@@ -77,7 +78,7 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
   // to be pushed into the closed channel and silently dropped, the user seeing
   // their message in the chat and the model never seeing it.
   if (autoAttempts === 0 && existing && !existing.superseded && existing.pushPrompt?.(text)) {
-    toSession(sessionId, { type: 'user', text }, ws);
+    toSession(sessionId, { type: 'user', ...splitAttachmentNote(text) }, ws);
     log('INFO', `prompt joined the running chat (phase ${existing.phase}, ` +
       `${existing.backgroundTasks.size} background task(s)): promptLen=${text.length}`);
     if (model && model !== existing.model) {
@@ -145,7 +146,7 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
   // Show the user's message on the other tabs viewing this chat (the sender
   // rendered it locally, and the SDK persists it to the session store, so
   // nothing is recorded here).
-  toSession(sessionId, { type: 'user', text }, ws);
+  toSession(sessionId, { type: 'user', ...splitAttachmentNote(text) }, ws);
 
   // The CLI only sends `session_state_changed` (idle / running / requires_action)
   // when asked — it is the SDK's own "the turn is over" signal, which is what the

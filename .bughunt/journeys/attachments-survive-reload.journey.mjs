@@ -15,7 +15,6 @@ function png(w, h) {
 
 export default {
   description: 'an attached photo is still shown after a reload, without the internal attachment note',
-  knownBug: 'BH-011',
   async run(j) {
     const { page } = j;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bh-attach-'));

@@ -13,6 +13,7 @@ import path from 'path';
 import { STORE_DIR, ACTIVE_FILE } from './config.js';
 import { runtime } from './state.js';
 import { writeFileAtomic } from './atomic-write.js';
+import { splitAttachmentNote } from './uploads.js';
 
 /**
  * Whether `id` can name a chat: Claude Code's ids are UUIDs, and nothing that
@@ -164,12 +165,18 @@ export function lineToItems(line, toolNames = new Map()) {
     // user bubble, but not worth a dedicated rendering either.
     if (NON_HUMAN_ORIGIN_KINDS.has(originKind)) return items;
 
+    // What the user typed, and the files they attached, as two things again
+    // (the stored prompt carries the attachment note we wrote for Claude).
+    const userItem = (raw) => {
+      const { text, attachments } = splitAttachmentNote(raw);
+      return attachments.length ? { kind: 'user', text, attachments } : { kind: 'user', text };
+    };
     if (typeof content === 'string') {
-      if (content.trim() && !isHarnessEcho(content)) push({ kind: 'user', text: content });
+      if (content.trim() && !isHarnessEcho(content)) push(userItem(content));
     } else if (Array.isArray(content)) {
       for (const b of content) {
         if (b.type === 'text' && b.text) {
-          if (!isHarnessEcho(b.text)) push({ kind: 'user', text: b.text });
+          if (!isHarnessEcho(b.text)) push(userItem(b.text));
         } else if (b.type === 'tool_result') {
           const raw = blockText(b.content);
           const answered = isQuestionAnswer(toolNames.get(b.tool_use_id), !!b.is_error, raw);
@@ -293,7 +300,9 @@ function titleFromLine(ln) {
   const c = obj.message?.content;
   const text = typeof c === 'string' ? c : Array.isArray(c) ? (c.find((b) => b.type === 'text')?.text || '') : '';
   if (isHarnessEcho(text) || parseTaskNotification(text)) return null;
-  const t = (text || '').replace(/\s+/g, ' ').trim();
+  const split = splitAttachmentNote(text || '');
+  const t = (split.text || (split.attachments.length ? `📎 ${split.attachments.map((a) => a.name).join(', ')}` : ''))
+    .replace(/\s+/g, ' ').trim();
   return t ? (t.length > 80 ? t.slice(0, 80) + '…' : t) : null;
 }
 

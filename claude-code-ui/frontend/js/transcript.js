@@ -40,19 +40,26 @@ export function appendUserBubble(text, ts, atts) {
   endToolGroup();
   const div = mkBubble('user');
   const content = div.querySelector('.bubble-content');
-  // Attachment thumbnails/chips (live send only) above the text.
+  // Attachment thumbnails/chips above the text: data URLs on a live send,
+  // `uploads/…` URLs from a reloaded transcript or another tab.
   if (atts && atts.length) {
     const wrap = document.createElement('div');
     wrap.className = 'bubble-attachments';
     for (const a of atts) {
-      if (a.isImage && a.dataUrl) {
+      const chip = (note = '') => {
+        const c = document.createElement('span');
+        c.className = 'bubble-attach-file'; c.textContent = '📎 ' + a.name + note;
+        return c;
+      };
+      const src = a.dataUrl || a.url;
+      if (a.isImage && src) {
         const img = document.createElement('img');
-        img.className = 'bubble-attach-img'; img.src = a.dataUrl; img.alt = a.name;
+        img.className = 'bubble-attach-img'; img.src = src; img.alt = a.name;
+        // Uploads are pruned after a week: an old chat names the file instead.
+        img.addEventListener('error', () => img.replaceWith(chip(' (no longer available)')), { once: true });
         wrap.appendChild(img);
       } else {
-        const chip = document.createElement('span');
-        chip.className = 'bubble-attach-file'; chip.textContent = '📎 ' + a.name;
-        wrap.appendChild(chip);
+        wrap.appendChild(chip());
       }
     }
     content.appendChild(wrap);
@@ -443,7 +450,7 @@ function renderItems(items) {
   for (let k = 0; k < items.length; k++) {
     const it = items[k];
     switch (it.kind) {
-      case 'user':        appendUserBubble(it.text, it.ts); break;
+      case 'user':        appendUserBubble(it.text, it.ts, it.attachments); break;
       case 'text': {
         let text = it.text;
         while (items[k + 1]?.kind === 'text') text += items[++k].text;
