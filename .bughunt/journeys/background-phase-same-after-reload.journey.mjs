@@ -5,7 +5,6 @@ const working = `document.querySelector('#messages').innerText.includes('Working
 const stopBtn = `document.querySelector('#send-btn').className.includes('stop')`;
 export default {
   description: 'a chat finishing a background task shows the same state live and after reload',
-  knownBug: 'BH-012',
   async run(j) {
     const { page } = j;
     let live;
@@ -18,6 +17,7 @@ export default {
       await page.click('#send-btn');
       await page.waitFor(`!document.querySelector('#bg-tasks-strip').classList.contains('hidden') && document.querySelector('#messages').innerText.includes('Done')`, { what: 'background phase' });
       live = { working: await page.eval(working), stop: await page.eval(stopBtn) };
+      j.eq('Stop is there while the task runs, without Working…', live, { working: false, stop: true });
     });
     await j.step('reload during the background phase', async () => {
       await page.reload();
@@ -27,6 +27,7 @@ export default {
     });
     await j.step('task ends', async () => {
       await page.waitFor(`document.querySelector('#bg-tasks-strip').classList.contains('hidden')`, { what: 'task over', timeout: 15000 });
+      await page.waitFor(`!${stopBtn}`, { what: 'Stop gone once the run is over' });
       await page.eval(`document.querySelector('#perm-mode').value='ask'; document.querySelector('#perm-mode').dispatchEvent(new Event('change')); 1`);
     });
   },

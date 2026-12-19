@@ -710,6 +710,12 @@ asks the live query for `supportedModels()` — the catalog Claude Code's own
 `/model` picker is built from, already filtered to what the logged-in account may
 run — caches it on `runtime.cachedModels`, and broadcasts `models`. The client
 rebuilds the dropdown from that. It is cached and replayed in the greeting
+- **The background phase looks the same live and after a reload:** no
+  "Working…" (Claude isn't replying), but the run is still running, so Stop is
+  there and the mode dropdown still reaches it. Live, a `result` with
+  `background: true` keeps `S.isRunning`; `history.background` does the same
+  on reconnect; `run_ended` or a later result clears it. Before, the live view
+  dropped Stop at the result while a reload showed "Working…" and Stop (BH-012).
 exactly like `cachedSlashCommands`, so a tab connecting later gets it without
 waiting for a turn; the static options only ever show before the first run of a
 boot.

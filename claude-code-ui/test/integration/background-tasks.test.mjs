@@ -405,3 +405,30 @@ describe('Stop on a running chat', () => {
     await c.waitFor('aborted');
   });
 });
+
+// BH-012: the tab keeps Stop through the background phase, so it has to be told
+// when the run is really over — and a run that starts is announced, so a prompt
+// sent as the previous one ended doesn't lose its Stop to that run's end.
+describe('a run announces its start and its end', () => {
+  let h;
+  before(async () => {
+    h = await startServer({ scenario: { runs: [{ steps: backgroundRunSteps(), noResult: true }] } });
+  });
+  after(async () => { await h.stop(); });
+
+  test('run_started first, run_ended only after the background work', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'spawn it', permissionMode: 'bypass' });
+    await c.waitFor('run_ended');
+    const order = c.messages.map((m) => m.type)
+      .filter((t) => ['run_started', 'result', 'run_ended'].includes(t) || t === 'background_tasks');
+    assert.equal(order[0], 'run_started');
+    assert.equal(order.at(-1), 'run_ended');
+    assert.equal(c.all('run_started').length, 1);
+    assert.equal(c.all('run_ended').length, 1);
+    const ended = c.messages.findIndex((m) => m.type === 'run_ended');
+    const emptied = c.messages.findIndex((m) => m.type === 'background_tasks' && m.tasks.length === 0);
+    assert.ok(emptied < ended, 'not before the background task is done');
+  });
+});

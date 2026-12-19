@@ -147,6 +147,10 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
   // rendered it locally, and the SDK persists it to the session store, so
   // nothing is recorded here).
   toSession(sessionId, { type: 'user', ...splitAttachmentNote(text) }, ws);
+  // Every tab on the chat now has a run to Stop — including the sender, which
+  // may just have been told the previous run ended (run_ended is sent in order,
+  // so this always lands after it).
+  toSession(sessionId, { type: 'run_started' });
 
   // The CLI only sends `session_state_changed` (idle / running / requires_action)
   // when asked — it is the SDK's own "the turn is over" signal, which is what the
@@ -558,6 +562,10 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
       log('INFO', `query ${superseded ? 'replaced by a new prompt' : 'aborted by user'} after ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
       if (!superseded) emit({ type: 'aborted' });
     }
+    // The run is over, background work and all. A tab kept Stop up through the
+    // background phase (BH-012) and has no other way to learn that a run which
+    // ended without a further turn is done.
+    if (!superseded) emit({ type: 'run_ended' });
 
     if (!sawStateEvents && !failed && !limitHit && !abortController.signal.aborted && resultSeen) {
       notify('reply', { title: 'Claude finished', message: 'Your reply is ready.' + chatLabel(run) });

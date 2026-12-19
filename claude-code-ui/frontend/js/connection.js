@@ -81,7 +81,7 @@ loginCodeForm.onsubmit = (e) => {
 // the chat it left in flight, and that must not land in the new one's transcript.
 const SESSION_SCOPED = new Set([
   'text', 'tool_use', 'tool_result', 'result', 'context_usage', 'compacted', 'task_notice',
-  'agent_report', 'background_tasks', 'aborted', 'error', 'user', 'model', 'rate_limit',
+  'agent_report', 'background_tasks', 'aborted', 'run_started', 'run_ended', 'error', 'user', 'model', 'rate_limit',
   'permission_request', 'permission_resolved', 'user_dialog', 'user_dialog_cancelled',
   'auto_continue_pending', 'auto_continue_resuming', 'auto_continue_cancelled',
   'auto_continue_gaveup', 'limit_notice', 'limit_offer', 'limit_offer_cleared',
@@ -182,7 +182,10 @@ export function handleServerMessage(msg) {
       // Opened from a search: land on what was searched for.
       if (S.pendingFind) { const t = S.pendingFind; S.pendingFind = null; showFind(t); }
       S.isRunning = !!msg.running;
-      if (S.isRunning) showThinking();
+      // A run in its background phase is still running (Stop reaches it) but
+      // Claude isn't replying, so no "Working…" — the strip says what's going
+      // on. The same as the live view after that turn's result (BH-012).
+      if (S.isRunning && !msg.background) showThinking();
       // The task list itself follows right behind, in the same greeting burst
       // (see ws-protocol.js's greet()) — this just avoids a flash of "nothing
       // running" in between for a run that is backgrounded.
@@ -276,9 +279,28 @@ export function handleServerMessage(msg) {
       S.usage.outputTokens += msg.outputTokens || 0;
       S.usage.cacheReadTokens  += msg.cacheReadTokens  || 0;
       S.usage.cacheWriteTokens += msg.cacheWriteTokens || 0;
-      S.isRunning = false;
+      // A background task still running keeps the run open: Stop stays, until
+      // a later result or 'run_ended' (BH-012).
+      S.isRunning = !!msg.background;
       updateSendBtn();
       if (!msg.background) attentionCue('Claude finished', 'Your reply is ready.');
+      break;
+
+    // The chat's run is over (its background work included). Normally a
+    // result has already said so; this covers a run that ends with no
+    // further turn once its last background task is done.
+    // A run began on this chat (from this tab or another). It follows any
+    // run_ended for the run before it, so a prompt sent as that one finished
+    // ends up with Stop, not stranded without it.
+    case 'run_started':
+      if (!S.isRunning) { S.isRunning = true; showThinking(); }
+      updateSendBtn();
+      break;
+
+    case 'run_ended':
+      hideThinking();
+      S.isRunning = false;
+      updateSendBtn();
       break;
 
     case 'context_usage':
