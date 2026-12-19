@@ -25,6 +25,7 @@
  *   { "throw": "message" }               generator throws (post-result throws included)
  *
  * Per-run `contextUsageDelayMs` delays getContextUsage(), like a real control round-trip.
+ * Per-run `setPermissionModeThrow` (string) makes setPermissionMode() reject.
  * Per-run `models` (array) overrides the default supportedModels() catalog;
  * `modelsThrow` (string) makes that call reject instead, as an older CLI would.
  *
@@ -278,6 +279,11 @@ export function query({ prompt, options = {} }) {
       return run.models || DEFAULT_MODELS;
     },
     setModel: async (m) => { record({ kind: 'setModel', sessionId, model: m }); },
+    // `setPermissionModeThrow` (per run): reject, as a CLI that can't switch would.
+    setPermissionMode: async (m) => {
+      record({ kind: 'setPermissionMode', sessionId, mode: m });
+      if (run.setPermissionModeThrow) throw new Error(run.setPermissionModeThrow);
+    },
   };
 }
 

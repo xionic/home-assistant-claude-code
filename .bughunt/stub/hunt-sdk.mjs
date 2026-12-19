@@ -67,6 +67,10 @@ export function query({ prompt, options = {} }) {
   const file = path.join(STORE, `${sessionId}.jsonl`);
   let parent = null;
   let ctxTokens = 1200;
+  // Like the real CLI, plan mode refuses anything that isn't read-only, and
+  // setPermissionMode() moves a live query in and out of it.
+  let mode = options.permissionMode || 'default';
+  const READ_ONLY = new Set(['Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'ExitPlanMode', 'AskUserQuestion', 'TodoWrite']);
 
   function write(line) {
     try {
@@ -89,6 +93,7 @@ export function query({ prompt, options = {} }) {
     const id = `toolu_${Math.random().toString(36).slice(2, 10)}`;
     yield assistant([{ type: 'tool_use', id, name, input }]);
     let d = await runHooks(options, name, input, id, signal);
+    if (!d && mode === 'plan' && !READ_ONLY.has(name)) d = { behavior: 'deny', message: 'Plan mode: only read-only tools may run.' };
     if (!d && typeof options.canUseTool === 'function') {
       d = await options.canUseTool(name, input, { signal: signal || new AbortController().signal, suggestions: [], toolUseID: id });
     }
@@ -219,7 +224,7 @@ export function query({ prompt, options = {} }) {
     getContextUsage: async () => ({ totalTokens: ctxTokens, maxTokens: 200000, autoCompactThreshold: 160000, isAutoCompactEnabled: true }),
     supportedModels: async () => MODELS,
     setModel: async () => {},
-    setPermissionMode: async () => {},
+    setPermissionMode: async (m) => { mode = m; },
     interrupt: async () => {},
   };
 }

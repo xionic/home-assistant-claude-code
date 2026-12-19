@@ -29,7 +29,7 @@ import { send, broadcast, toSession } from './broadcast.js';
 import { runs, staleSessions, getRun, runningCount, abortRun, rekey, chatLabel, sessionsChanged } from './runs.js';
 import { isAuthError, isSubscriptionAuth } from './auth.js';
 import { saveActive, sessionTitle, isQuestionAnswer, parseTaskNotification, truncateOutput } from './sessions.js';
-import { hooksFor, makeCanUseTool } from './permissions.js';
+import { hooksFor, makeCanUseTool, setRunMode } from './permissions.js';
 import { askQuestion } from './dialogs.js';
 import { refreshHaLinks } from './ha-links.js';
 import { MCP_FREE_SETTINGS } from './mcp.js';
@@ -87,7 +87,7 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
     // Mode changes for ask/acceptEdits/bypass/plan are already picked up live by
     // makeCanUseTool reading run.permMode at call time; a run that started in
     // 'auto' can't be live-switched regardless of this path.
-    if (permissionMode) existing.permMode = permissionMode;
+    if (permissionMode) setRunMode(existing, permissionMode);
     return;
   }
   if (autoAttempts === 0 && existing) {
@@ -127,6 +127,10 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
     model, effort, permMode: permissionMode || DEFAULT_PERMISSION_MODE,
     backgroundTasks: new Map(), ctxUsage: null, startedAt,
   };
+  // What the SDK itself was started in. Plan's silent allows depend on it
+  // (see makeCanUseTool / setRunMode), and an `auto` run can't be live-switched.
+  run.startedMode = run.permMode;
+  run.sdkPlan = run.permMode === 'plan';
   /** An event about this chat, to the tabs viewing it. Reads run.sessionId live
    *  so it follows a rekey. */
   const emit = (msg) => toSession(run.sessionId, msg);

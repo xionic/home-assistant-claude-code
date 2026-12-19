@@ -618,7 +618,7 @@ only a pointer, `runtime.lastViewedSessionId` (`/data/active-session.json`) —
 Selectable in the UI per-prompt; the **default for new chats** comes from the `default_permission_mode` app option (`DEFAULT_PERMISSION_MODE` → sent to the client in the `config` connect message; localStorage overrides it once the user picks one).
 
 - **Ask** — `canUseTool` prompts the user for each tool call
-- **Plan** — SDK-native plan mode (`permissionMode: 'plan'`): the model is restricted to read-only tools and proposes a plan. Routed through `canUseTool` too, which auto-allows read-only tools and only prompts on `ExitPlanMode` (the plan-approval step). Like `auto`, a run *started* in plan can't be live-switched.
+- **Plan** — SDK-native plan mode (`permissionMode: 'plan'`): the model is restricted to read-only tools and proposes a plan. Routed through `canUseTool` too, which auto-allows read-only tools and only prompts on `ExitPlanMode` (the plan-approval step). A chat can be switched into or out of Plan mid-run: `setRunMode()` (`permissions.js`) passes it to the live query with `setPermissionMode()`, and the silent allows only apply once the SDK has confirmed it (`run.sdkPlan`). Before that fix, switching an Ask run to Plan auto-approved *every* tool, because the SDK never knew and so restricted nothing (BH-008).
 - **Accept Edits** — file edits (`EDIT_TOOLS`) auto-approved, other tools prompt
 - **Bypass** — all tools auto-approved (auto-allow `canUseTool`, not the SDK `bypassPermissions` mode, which the CLI refuses when running as root — it exits 1)
 - **Auto** — a model classifier approves/denies each tool, no prompts (`permissionMode: 'auto'`, no `canUseTool`)

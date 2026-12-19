@@ -294,8 +294,11 @@ export function makeCanUseTool(run) {
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }
     // Plan mode: the SDK restricts the model to read-only tools, so allow those
-    // silently and only prompt when it proposes leaving plan mode.
-    if (mode === 'plan' && toolName !== 'ExitPlanMode') {
+    // silently and only prompt when it proposes leaving plan mode. Only once
+    // the SDK itself is in plan mode (`run.sdkPlan`): a chat switched to Plan
+    // mid-run is not restricted until setPermissionMode() has gone through, and
+    // auto-allowing there ran a Bash `rm` with no card at all (BH-008).
+    if (mode === 'plan' && run.sdkPlan && toolName !== 'ExitPlanMode') {
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }
 
@@ -315,4 +318,30 @@ export function makeCanUseTool(run) {
       return { behavior: 'deny', message: decision === 'aborted' ? 'Aborted' : 'Denied by user' };
     });
   };
+}
+
+/**
+ * Change a running chat's permission mode, from the dropdown or a prompt that
+ * joins the run. ask/acceptEdits/bypass need nothing more: canUseTool reads
+ * `run.permMode` at call time. Plan is different, because its "allow silently"
+ * is only safe while the SDK is restricting the model to read-only tools — so
+ * entering or leaving it is passed to the live query, and `run.sdkPlan` follows
+ * what the SDK has actually confirmed. Leaving plan drops it at once (the safe
+ * direction: tools prompt again); entering it waits for the SDK. A run started
+ * in `auto` has no canUseTool and keeps its classifier regardless.
+ */
+const MODES = new Set(['ask', 'default', 'plan', 'acceptEdits', 'bypass', 'auto']);
+
+export function setRunMode(run, mode) {
+  if (!MODES.has(mode) || mode === run.permMode) return;
+  run.permMode = mode;
+  if (run.startedMode === 'auto') return;
+  const wantPlan = mode === 'plan';
+  if (!wantPlan) run.sdkPlan = false;
+  const q = run.q;
+  if (!q?.setPermissionMode) return;
+  q.setPermissionMode(wantPlan ? 'plan' : 'default').then(() => {
+    // Still what the user wants? Another switch may have overtaken this one.
+    if (run.permMode === mode) run.sdkPlan = wantPlan;
+  }).catch((e) => log('WARN', `setPermissionMode(${mode}) on a running chat failed: ${e?.message || e}`));
 }

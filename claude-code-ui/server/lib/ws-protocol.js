@@ -16,7 +16,7 @@ import {
 import { listSessions, parseSession, deleteSession, saveActive, isSessionId } from './sessions.js';
 import { searchSessions, ensureIndexed } from './search.js';
 import { pendingDialogs, answerDialog } from './dialogs.js';
-import { pendingPermissions, resolvePermission, resolvePromptsAllowedBy } from './permissions.js';
+import { pendingPermissions, resolvePermission, resolvePromptsAllowedBy, setRunMode } from './permissions.js';
 import { saveAttachments, describeAttachments } from './uploads.js';
 import { runQuery } from './run-query.js';
 import { runs, staleSessions, getRun, abortRun, onSessionsChanged } from './runs.js';
@@ -275,7 +275,7 @@ const handlers = {
     // change — the mode travels with the next prompt.
     const run = getRun(ws.viewSessionId);
     if (!run) return;
-    run.permMode = msg.mode;
+    setRunMode(run, msg.mode);
     resolvePromptsAllowedBy(msg.mode, run.sessionId);
   },
 

@@ -205,6 +205,57 @@ describe('switching mode mid-prompt', () => {
   });
 });
 
+// BH-008: Plan's silent allows lean on the SDK restricting the model to
+// read-only tools. A chat switched to Plan mid-run is only restricted once the
+// live query has been told — until then a tool call must still be asked about.
+describe('switching a running chat to plan', () => {
+  let h;
+  before(async () => {
+    h = await startServer({
+      scenario: {
+        runs: [
+          { steps: [{ sleep: 400 }, { tool: bashTool({ input: { command: 'rm -rf /config/x' } }) }] },
+          { setPermissionModeThrow: 'not supported', steps: [{ sleep: 400 }, { tool: bashTool({ input: { command: 'rm -rf /config/y' } }) }] },
+        ],
+      },
+    });
+  });
+  after(async () => { await h.stop(); });
+
+  test('tells the live query', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'go', permissionMode: 'ask' });
+    await c.waitFor('session');
+    c.send({ type: 'set_perm_mode', mode: 'plan' });
+    await c.waitFor('result');
+    assert.deepEqual(h.records('setPermissionMode').map((r) => r.mode), ['plan']);
+  });
+
+  test('keeps asking while the SDK has not taken plan mode on', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'new_session' });
+    await c.waitFor('cleared');
+    c.send({ type: 'prompt', text: 'go', permissionMode: 'ask' });
+    await c.waitFor('session');
+    c.send({ type: 'set_perm_mode', mode: 'plan' });
+    const req = await c.waitFor('permission_request');
+    assert.deepEqual(req.input, { command: 'rm -rf /config/y' }, 'the rm was not approved on the user\'s behalf');
+    c.send({ type: 'permission_response', id: req.id, decision: 'deny' });
+    await c.waitFor('result');
+  });
+
+  test('ignores a mode it does not know', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    const before = h.records('setPermissionMode').length;
+    c.send({ type: 'set_perm_mode', mode: 'nonsense' });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(h.records('setPermissionMode').length, before);
+  });
+});
+
 describe('the browser going away mid-prompt', () => {
   let h;
   before(async () => {
