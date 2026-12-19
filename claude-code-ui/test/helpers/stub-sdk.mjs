@@ -26,6 +26,7 @@
  *
  * Per-run `contextUsageDelayMs` delays getContextUsage(), like a real control round-trip.
  * Per-run `setPermissionModeThrow` (string) makes setPermissionMode() reject.
+ * Per-run `failBeforeInit` (string) throws before even system/init.
  * Per-run `models` (array) overrides the default supportedModels() catalog;
  * `modelsThrow` (string) makes that call reject instead, as an older CLI would.
  *
@@ -181,6 +182,10 @@ export function query({ prompt, options = {} }) {
   async function* generate() {
     const { text: promptText, it } = await firstPromptMessage(prompt);
     record({ kind: 'query', prompt: promptText, options: describeOptions(options), sessionId });
+
+    // `failBeforeInit` (per run): the CLI dies before producing anything, as it
+    // does for a resume id it has no transcript for.
+    if (run.failBeforeInit) throw new Error(run.failBeforeInit);
 
     // Every real run opens with system/init; scripts never have to say so.
     yield {

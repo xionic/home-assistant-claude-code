@@ -91,7 +91,12 @@ export function handleServerMessage(msg) {
   if (msg.sessionId !== undefined && SESSION_SCOPED.has(msg.type) && msg.sessionId !== S.viewSessionId) return;
   switch (msg.type) {
     case 'connected': break;
-    case 'session':   S.viewSessionId = msg.id || null; break;
+    case 'session':
+      S.viewSessionId = msg.id || null;
+      // The chat on screen couldn't be reopened, so this message began a new
+      // one: without a word here it looks like the same conversation continuing.
+      if (msg.replaced) appendInfoLine('That chat couldn’t be reopened, so this message started a new one.');
+      break;
 
     case 'config':
       // Server-provided default permission mode for new chats. The user's own

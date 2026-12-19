@@ -607,8 +607,12 @@ only a pointer, `runtime.lastViewedSessionId` (`/data/active-session.json`) —
   (blue) or needs you (amber).
 - **Stop, mode changes and auto-continue act on the viewed chat.** `abort` and
   `set_perm_mode` apply to `getRun(ws.viewSessionId)`.
-- A stale resume id (a non-auth, non-limit failure while resuming) goes in
-  `staleSessions`; the next prompt in that chat starts fresh.
+- A stale resume id (a non-auth, non-limit failure while resuming **before the
+  CLI produced a single event**) goes in `staleSessions`; the next prompt in
+  that chat starts fresh, and the tab is told (`session.replaced`) so it can say
+  so. An error *after* the chat opened (an overloaded API, a crash mid-turn) is
+  a failed turn, not a stale chat: marking those sent the next message to a new
+  chat with no context, looking like the same conversation (BH-009).
 - On connect, `sendView()` replays `{ type: 'history', sessionId, items, running }`
   plus that chat's background tasks, context usage, pending questions/permission
   prompts and auto-continue state — never another chat's.

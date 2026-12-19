@@ -3,7 +3,6 @@
 const msgs = `document.querySelector('#messages').innerText`;
 export default {
   description: 'after an error mid-turn, the next message continues the same chat',
-  knownBug: 'BH-009',
   async run(j) {
     const { page } = j;
     let before;

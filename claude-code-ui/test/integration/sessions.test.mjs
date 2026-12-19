@@ -289,3 +289,56 @@ describe('malformed messages', () => {
     assert.ok(existsSync(outside), 'nothing deleted outside the store');
   });
 });
+
+// BH-009: an error in a later turn is a failed turn, not a lost chat. Only a
+// chat the CLI can't open at all is started afresh — and the tab is told.
+describe('a turn that fails in an existing chat', () => {
+  let h;
+  before(async () => {
+    h = await startServer({
+      scenario: {
+        runs: [
+          { steps: [{ text: 'first reply' }] },
+          { steps: [{ text: 'about to fail' }, { throw: 'API Error: 529 Overloaded' }] },
+          { steps: [{ text: 'still here' }] },
+          { failBeforeInit: 'No conversation found with session ID' },
+          { steps: [{ text: 'new chat' }] },
+        ],
+      },
+    });
+  });
+  after(async () => { await h.stop(); });
+
+  test('the next message continues the same chat', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    c.send({ type: 'prompt', text: 'remember PELICAN' });
+    const { id } = await c.waitFor('session');
+    await c.waitFor('result');
+
+    c.send({ type: 'prompt', text: 'fail please' });
+    await c.waitFor('error');
+    c.messages.length = 0;
+
+    c.send({ type: 'prompt', text: 'what was the word?' });
+    await c.waitFor('result');
+    const q = h.records('query').at(-1);
+    assert.equal(q.options.resume, id, 'resumed the chat that had the error');
+    assert.ok(!c.all('session').some((m) => m.id !== id), 'no new chat was started');
+  });
+
+  test('a chat the CLI cannot open starts afresh, and says so', async () => {
+    const c = await h.connect();
+    await c.waitFor('history');
+    const { sessionId: old } = c.all('history').at(-1);
+    c.send({ type: 'prompt', text: 'hello again' });
+    await c.waitFor('error');
+    c.messages.length = 0;
+
+    c.send({ type: 'prompt', text: 'and again' });
+    const s = await c.waitFor('session');
+    assert.notEqual(s.id, old);
+    assert.equal(s.replaced, old, 'the tab is told which chat was replaced');
+    await c.waitFor('result');
+  });
+});

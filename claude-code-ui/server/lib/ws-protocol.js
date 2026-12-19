@@ -193,11 +193,14 @@ const handlers = {
     let sessionId = ws.viewSessionId;
     let isNew = false;
     if (!sessionId || staleSessions.has(sessionId)) {
+      // A chat the CLI couldn't reopen: say so, or the reply looks like it
+      // continues a conversation the model has never seen.
+      const replaced = sessionId && staleSessions.has(sessionId) ? sessionId : undefined;
       staleSessions.delete(sessionId);
       sessionId = randomUUID();
       isNew = true;
       view(ws, sessionId);
-      send(ws, { type: 'session', id: sessionId });
+      send(ws, { type: 'session', id: sessionId, replaced });
     }
     return runQuery(ws, { ...msg, sessionId, isNew });
   },

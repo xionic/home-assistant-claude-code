@@ -338,11 +338,16 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
   }, STALL_CHECK_MS);
 
   let q;
+  // Whether the CLI produced anything at all. A resume id it doesn't know fails
+  // before the first event; an error after that (an overloaded API, a crash, a
+  // dropped connection) is a failed turn in a perfectly good chat.
+  let sawEvent = false;
   try {
     q = query({ prompt: channel.iterable, options: opts });
     run.q = q;
     for await (const event of q) {
       lastEventAt = Date.now();
+      sawEvent = true;
       lastEventKind = event.type === 'system' ? `system/${event.subtype}` : event.type;
 
       if (event.type === 'system' && event.subtype === 'init') {
@@ -520,10 +525,12 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
           runtime.credentialsExpired = true;
           log('WARN', 'query failed on authentication — prompting re-login');
           broadcast({ type: 'auth_expired', subscription: isSubscriptionAuth() });
-        } else if (resuming) {
-          // A genuinely stale resume id — mark it so the next prompt in this
-          // chat starts fresh. (A limit-hit session is not stale, and must keep
-          // its id: it is exactly what auto-continue resumes from.)
+        } else if (resuming && !sawEvent) {
+          // A genuinely stale resume id — the CLI could not open the chat at
+          // all — so the next prompt in it starts fresh. Only then: marking it
+          // on any error sent the next message to a brand-new chat with no
+          // context after a single overloaded turn (BH-009). (A limit-hit
+          // session is not stale either: auto-continue resumes from it.)
           staleSessions.add(run.sessionId);
         }
         emit({ type: 'error', message });
