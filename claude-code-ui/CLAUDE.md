@@ -690,9 +690,18 @@ need the same open channel).
   itself rounds to whole seconds, so an override still needs to clear a 1s floor.
 - **Wire protocol:** `background_tasks` (the full current list, replayed on
   reconnect alongside `history.background`), `task_notice` (one background
-  task ending), `agent_report` (a delivered SubagentHandback report, live). The
+  task ending), `agent_report` (a delivered SubagentHandback report, live),
+  `run_started` / `run_ended` (a run began on the chat / is over, background
+  work included; sent in order, so a prompt racing the old run's end still
+  finishes with Stop). The
   UI shows a strip above the composer while the list is non-empty
   (`frontend/js/banners.js`'s `refreshBgTasksStrip`).
+- **The background phase looks the same live and after a reload:** no
+  "Working…" (Claude isn't replying), but the run is still running, so Stop is
+  there and the mode dropdown still reaches it. Live, a `result` with
+  `background: true` keeps `S.isRunning`; `history.background` does the same
+  on reconnect; `run_ended` or a later result clears it. Before, the live view
+  dropped Stop at the result while a reload showed "Working…" and Stop (BH-012).
 - **Never raw harness XML.** A background task's own `<task-notification>` and
   a delivered hand-back report arrive as `user`-role transcript lines stamped
   `origin.kind` (`'task-notification'` / `'peer'`) — never `'human'` and never
@@ -710,12 +719,6 @@ asks the live query for `supportedModels()` — the catalog Claude Code's own
 `/model` picker is built from, already filtered to what the logged-in account may
 run — caches it on `runtime.cachedModels`, and broadcasts `models`. The client
 rebuilds the dropdown from that. It is cached and replayed in the greeting
-- **The background phase looks the same live and after a reload:** no
-  "Working…" (Claude isn't replying), but the run is still running, so Stop is
-  there and the mode dropdown still reaches it. Live, a `result` with
-  `background: true` keeps `S.isRunning`; `history.background` does the same
-  on reconnect; `run_ended` or a later result clears it. Before, the live view
-  dropped Stop at the result while a reload showed "Working…" and Stop (BH-012).
 exactly like `cachedSlashCommands`, so a tab connecting later gets it without
 waiting for a turn; the static options only ever show before the first run of a
 boot.
