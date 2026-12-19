@@ -94,6 +94,23 @@ describe('formatQuestionDenial', () => {
     assert.match(message, /- Time: \(no answer given\)/);
   });
 
+  // BH-010: two questions under one header used to collapse into one answer.
+  test('keeps answers to questions sharing a header apart, and says which is which', () => {
+    const dup = { questions: [
+      { header: 'Light', question: 'On at sunset?' },
+      { header: 'Light', question: 'Off at midnight?' },
+      { header: 'Room' },
+    ] };
+    const { message } = formatQuestionDenial(dup, { answers: { Light: 'Kitchen', Room: 'Hall' }, byIndex: ['Kitchen', 'Hall', 'Lounge'] });
+    assert.equal(message, 'The user answered your question(s):\n' +
+      '- Light (On at sunset?): Kitchen\n- Light (Off at midnight?): Hall\n- Room: Lounge');
+  });
+
+  test('names a question with no header by its number', () => {
+    const { message } = formatQuestionDenial({ questions: [{ question: 'Why?' }] }, { byIndex: ['because'] });
+    assert.match(message, /- Question 1 \(Why\?\): because/);
+  });
+
   test('tells the model to carry on when the dialog was dismissed', () => {
     for (const result of [null, undefined, {}]) {
       const { message } = formatQuestionDenial(input, result);

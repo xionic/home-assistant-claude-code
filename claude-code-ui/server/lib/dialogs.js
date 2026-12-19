@@ -25,17 +25,29 @@ import { getRun, chatLabel, sessionsChanged } from './runs.js';
 export const pendingDialogs = new Map();   // id → { payload, resolve, sessionId }
 
 export function formatQuestionDenial(toolInput, result) {
-  if (!result || !result.answers) {
+  if (!result || (!result.answers && !Array.isArray(result.byIndex))) {
     return {
       behavior: 'deny',
       message: 'The user closed the question dialog without answering. Ask again if you still need the answer, ' +
         'or carry on using your best judgement.',
     };
   }
-  const lines = (toolInput.questions || []).map((q) => {
-    const a = result.answers[q.header];
+  const questions = toolInput.questions || [];
+  // Headers are short chip labels and can repeat ("Light", "Light"), or be
+  // missing; keyed by header, the second answer overwrote the first and Claude
+  // was told it twice (BH-010). `byIndex` (one entry per question, in order) is
+  // what the browser sends now; `answers` by header stays for an older tab.
+  const byIndex = Array.isArray(result.byIndex) ? result.byIndex : null;
+  const count = new Map();
+  for (const q of questions) count.set(q.header, (count.get(q.header) || 0) + 1);
+  const lines = questions.map((q, i) => {
+    const a = byIndex ? byIndex[i] : result.answers?.[q.header];
     const text = Array.isArray(a) ? a.join(', ') : (a || '(no answer given)');
-    return `- ${q.header}: ${text}`;
+    // An ambiguous header gets its question alongside, so each answer is tied
+    // to what was asked.
+    const label = q.header && count.get(q.header) === 1 ? q.header
+      : `${q.header || 'Question ' + (i + 1)} (${q.question || ''})`;
+    return `- ${label}: ${text}`;
   });
   return { behavior: 'deny', message: `The user answered your question(s):\n${lines.join('\n')}` };
 }

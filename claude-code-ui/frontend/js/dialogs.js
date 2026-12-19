@@ -266,13 +266,19 @@ export function updateDialogSubmit() {
   dialogSubmit.disabled = pagePicked(dialogBuild.controls[dialogBuild.index]).length === 0;
 }
 
+// `byIndex` has one entry per question, in order: headers can repeat or be
+// missing, so keyed by header alone two answers collapsed into one (BH-010).
+// `answers` (by header) is still sent for a server that predates byIndex.
 export function collectDialogAnswers() {
   const answers = {};
+  const byIndex = [];
   for (const c of (dialogBuild ? dialogBuild.controls : [])) {
     const picked = pagePicked(c);
-    if (picked.length) answers[c.header] = c.multiSelect ? picked : picked[0];
+    const a = picked.length ? (c.multiSelect ? picked : picked[0]) : null;
+    byIndex.push(a);
+    if (a != null && !(c.header in answers)) answers[c.header] = a;
   }
-  return { answers };
+  return { answers, byIndex };
 }
 
 export function submitDialog() {

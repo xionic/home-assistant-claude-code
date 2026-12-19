@@ -2,7 +2,6 @@
 // must reach Claude against its own question.
 export default {
   description: 'answers to two questions with the same header are both passed on',
-  knownBug: 'BH-010',
   async run(j) {
     const { page } = j;
     const steps = [{ tool: { name: 'AskUserQuestion', input: { questions: [
