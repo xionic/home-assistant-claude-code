@@ -22,7 +22,8 @@ writes the transcript to the CLI store like the real CLI, so reload, restart,
 the sessions list and search all read real files.
 
 ## Where the invariants are
-- `claude-code-ui/CLAUDE.md` — Conversation Persistence (per-tab view, cap,
+- `.claude/docs/` (`chats-and-runs.md`, `models-limits-notifications.md`,
+  `chat-ui.md`) — Conversation Persistence (per-tab view, cap,
   joining a running run), Background Tasks (race windows), Permission Modes
   (live switching), Interactive Tools (questions/prompts wait forever, any tab
   answers, set-aside), Auto-continue, Chat UI notes (folding, long chats,
