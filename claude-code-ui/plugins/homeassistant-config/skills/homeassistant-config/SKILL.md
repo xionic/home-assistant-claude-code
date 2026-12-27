@@ -17,11 +17,9 @@ Create and manage Home Assistant YAML configuration files including automations,
 
 ## Pre-Save Validation Hook
 
-This plugin includes a pre-save hook that automatically validates YAML files before saving. It checks for:
-- Tab characters (HA requires spaces)
-- Basic YAML syntax errors
+Every Write or Edit of a `.yaml` / `.yml` file is checked first, and refused if the file would no longer parse (tab indentation included). The error names the line: fix that and save again.
 
-The hook runs automatically on Write/Edit operations for `.yaml` and `.yml` files.
+It checks syntax only, not whether Home Assistant accepts the config, so still run `ha-tools config-check`. Files written from the shell are not checked.
 
 ## YAML Requirements
 

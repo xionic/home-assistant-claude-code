@@ -81,3 +81,48 @@ describe('notifications', () => {
     assert.equal(pushes(ha).length, before);
   });
 });
+
+describe('the notification about something waiting', () => {
+  let ha, h, c;
+  const cleared = () => pushes(ha).filter((r) => JSON.parse(r.body).message === 'clear_notification').length;
+  const question = { questions: [{ question: 'Which room?', header: 'Room', options: [{ label: 'Hall' }, { label: 'Study' }] }] };
+
+  before(async () => {
+    ha = await startFakeHa({
+      rest: {
+        'core/api/services': [{ domain: 'notify', services: { mobile_app_phone: {} } }],
+        'core/api/services/notify/mobile_app_phone': [],
+        'core/api/events/claude_code_ui_attention': {},
+        'addons/self/info': { data: { slug: 'local_claude-code-ui' } },
+      },
+    });
+    h = await startServer({
+      env: { SUPERVISOR_TOKEN: 'tok', HA_SUPERVISOR_URL: ha.supervisorUrl },
+      data: { 'notify.json': { service: 'mobile_app_phone' } },
+      scenario: { runs: [
+        { steps: [{ tool: { name: 'Bash', input: { command: 'ls' }, id: 't1' } }] },
+        { steps: [{ tool: { name: 'AskUserQuestion', input: question, id: 'q1' } }] },
+      ] },
+    });
+    c = await h.connect();
+    await c.waitFor('history');
+  });
+  after(async () => { await h.stop(); await ha.close(); });
+
+  test('stays up while a permission prompt waits, though a question was answered', async () => {
+    c.send({ type: 'prompt', text: 'one', permissionMode: 'ask' });
+    const perm = await c.waitFor('permission_request');
+    c.send({ type: 'new_session' });
+    await c.waitFor('cleared');
+    c.send({ type: 'prompt', text: 'two', permissionMode: 'ask' });
+    const dialog = await c.waitFor('user_dialog');
+
+    c.send({ type: 'user_dialog_response', id: dialog.id, result: { byIndex: ['Hall'] } });
+    await c.waitFor((m) => m.type === 'user_dialog_cancelled' && m.id === dialog.id);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(cleared(), 0, 'the permission prompt is still waiting');
+
+    c.send({ type: 'permission_response', id: perm.id, decision: 'allow' });
+    assert.ok(await until(cleared), 'and it is taken down once nothing is');
+  });
+});

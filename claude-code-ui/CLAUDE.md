@@ -42,10 +42,10 @@ browser  ←→  WebSocket  ←→  server/lib/  ←→  @anthropic-ai/claude-ag
 Node. `plugins/homeassistant-config/` is the bundled skill (`SKILL.md` is the agent's
 full `ha-tools` reference); `plugins/esphome/` is the optional ESPHome one.
 
-**`plugins/homeassistant-config/hooks/validate-before-save.sh` currently validates
-nothing.** It reads `$CLAUDE_TOOL_INPUT`, which Claude Code doesn't set (hook input
-arrives as JSON on stdin), so it always exits 0. Don't rely on it. A fix must also
-accept HA's own YAML tags (`!include`, `!secret`), which `yaml.safe_load` rejects.
+`hooks/validate-before-save.py` in the first refuses a Write or Edit that would leave a
+YAML file unparseable. It is syntax only, so any tag passes (`!include`, `!secret`), and
+files written from the shell aren't checked. Hook input is JSON on **stdin**: the
+first version read an environment variable that doesn't exist, and passed everything.
 
 ### Server layout
 
@@ -63,7 +63,8 @@ a header comment saying what it owns. The ones that aren't obvious from the name
 | `ws-protocol.js` | the greeting, each tab's view, the sessions list, client-message dispatch |
 | `sessions.js` | reading Claude Code's on-disk transcripts |
 | `permissions.js` | `canUseTool`, the restart guard and the `/addon_configs` guard |
-| `dialogs.js` | AskUserQuestion interception and pending questions |
+| `dialogs.js` | AskUserQuestion interception |
+| `waiting.js` | the questions and permission prompts waiting on the user, in every chat |
 | `security-headers.js` | the CSP; the page is same-origin with HA, so script in it could use the user's HA session |
 | `atomic-write.js` | `writeFileAtomic()`: use it for every state file under `/data` |
 

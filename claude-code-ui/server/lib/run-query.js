@@ -113,7 +113,7 @@ export async function runQuery(ws, { sessionId, isNew = false, text, permissionM
   // resume — the user has taken over. (fire() clears `pending` before calling in
   // here, so this is a no-op for that path.)
   if (autoAttempts === 0) {
-    if (autoContinue.autoContinue.pending) autoContinue.cancel('superseded-by-prompt', sessionId);
+    autoContinue.cancel('superseded-by-prompt', sessionId);
     autoContinue.clearLimitOffer('superseded-by-prompt', sessionId);
   }
 

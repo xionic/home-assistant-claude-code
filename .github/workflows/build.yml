@@ -52,6 +52,8 @@ jobs:
       - name: Install dev dependencies
         working-directory: claude-code-ui
         run: npm ci
+      - name: PyYAML, for the pre-save hook's tests (the image has it from apt)
+        run: python3 -c 'import yaml' || sudo apt-get install -y python3-yaml
       - name: Unit, server integration and CLI tests
         working-directory: claude-code-ui
         run: npm test

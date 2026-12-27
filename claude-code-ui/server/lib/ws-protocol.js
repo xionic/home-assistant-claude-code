@@ -15,8 +15,9 @@ import {
 } from './auth.js';
 import { listSessions, parseSession, deleteSession, saveActive, isSessionId } from './sessions.js';
 import { searchSessions, ensureIndexed } from './search.js';
-import { pendingDialogs, answerDialog } from './dialogs.js';
-import { pendingPermissions, resolvePermission, resolvePromptsAllowedBy, setRunMode } from './permissions.js';
+import { answerDialog } from './dialogs.js';
+import { pendingDialogs, pendingPermissions } from './waiting.js';
+import { resolvePermission, resolvePromptsAllowedBy, setRunMode } from './permissions.js';
 import { saveAttachments, describeAttachments } from './uploads.js';
 import { runQuery } from './run-query.js';
 import { runs, staleSessions, getRun, abortRun, onSessionsChanged } from './runs.js';
@@ -84,9 +85,9 @@ function sendView(ws) {
   // Replay a scheduled resume so a reconnecting tab shows the countdown, or —
   // when nothing is scheduled — the standing offer to turn one on. Only for the
   // chat that hit the limit.
-  const pending = autoContinue.autoContinue.pending;
+  const pending = autoContinue.pendingFor(id);
   const offer = autoContinue.liveLimitOffer(id);
-  if (pending && (!pending.sessionId || pending.sessionId === id)) {
+  if (pending) {
     send(ws, { type: 'auto_continue_pending', sessionId: id, resetsAt: pending.resetsAt,
       rateLimitType: pending.rateLimitType, attempts: pending.attempts });
   } else if (offer) {
@@ -103,7 +104,7 @@ function sendView(ws) {
   }
 
   // Likewise a permission prompt: it belongs to the run, not to whichever tab
-  // was open when it was asked (see permissions.js's pendingPermissions).
+  // was open when it was asked (see waiting.js).
   for (const [, entry] of pendingPermissions) {
     if (entry.sessionId === id) send(ws, entry.req);
   }

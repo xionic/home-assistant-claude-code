@@ -14,8 +14,9 @@ import {
 } from './config.js';
 import { log } from './log.js';
 import { toSession } from './broadcast.js';
-import { askQuestion, formatQuestionDenial, askQuestionHook, pendingDialogs } from './dialogs.js';
-import { notify, clearAttention } from './notify.js';
+import { askQuestion, formatQuestionDenial, askQuestionHook } from './dialogs.js';
+import { notify } from './notify.js';
+import { pendingPermissions, clearIfSettled } from './waiting.js';
 import { sessionsChanged, chatLabel } from './runs.js';
 
 /**
@@ -170,17 +171,16 @@ export function hooksFor(run) {
   return { PreToolUse: pre };
 }
 
-/**
- * Pending permission prompts, keyed by request id — module-level, not
+/*
+ * Pending permission prompts (waiting.js), keyed by request id — module-level, not
  * per-connection. A prompt belongs to the run that asked it, not to the socket
  * that happened to be open at the time: closing that tab (backgrounding the
  * app, a phone sleeping) must not auto-deny a tool call that is still
  * genuinely waiting on an answer, any more than an AskUserQuestion does (see
- * dialogs.js's pendingDialogs, which this mirrors). It also covers a headless
+ * pendingDialogs, which this mirrors). It also covers a headless
  * auto-continue resume, which has no originating socket at all: the same map,
  * answerable from any tab that connects.
  */
-export const pendingPermissions = new Map();   // id → { toolName, req, resolve, sessionId, guarded }
 
 /** Resolve a prompt the user answered, from any connected tab. */
 export function resolvePermission(id, decision) {
@@ -194,11 +194,6 @@ export function resolvePermission(id, decision) {
   clearIfSettled();
   sessionsChanged();
   return true;
-}
-
-/** The phone notification is about "something is waiting"; take it down once nothing is. */
-function clearIfSettled() {
-  if (!pendingPermissions.size && !pendingDialogs.size) clearAttention();
 }
 
 /**

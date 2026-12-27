@@ -13,7 +13,7 @@
 import { existsSync, readFileSync } from 'fs';
 import {
   AUTO_CONTINUE_FILE, AUTO_CONTINUE_BUFFER_MS, AUTO_CONTINUE_MAX_ATTEMPTS,
-  AUTO_CONTINUE_PROMPT, LIMIT_OFFER_GRACE_MS, MAX_CONCURRENT_CHATS,
+  AUTO_CONTINUE_PROMPT, AUTO_CONTINUE_RETRY_MS, LIMIT_OFFER_GRACE_MS, MAX_CONCURRENT_CHATS,
 } from './config.js';
 import { log, vlog } from './log.js';
 import { broadcast } from './broadcast.js';
@@ -23,14 +23,22 @@ import { getRun, runningCount } from './runs.js';
 import { writeFileAtomic } from './atomic-write.js';
 
 /**
- * `enabled` is the user toggle; `pending` is a scheduled resume; `offer` is the
- * other half — a limit that stopped a run while auto-continue was *off*. Nothing
- * is scheduled for an offer, but the reset time is worth keeping: it is what
- * lets the UI say when the limit lifts and offer to pick the run up then.
+ * `enabled` is the user toggle. `pending` holds the scheduled resumes and
+ * `offers` the other half: limits that stopped a run while nothing could be
+ * scheduled. Nothing will happen for an offer, but its reset time is what lets
+ * the UI say when the limit lifts and offer to pick the run up then.
+ *
+ * Both have at most one record per chat, each with its `sessionId`. The limit is
+ * the account's, so chats running side by side hit it together; with a single
+ * slot the last to stop replaced the others, which then never resumed.
  */
-export const autoContinue = { enabled: false, pending: null, offer: null };
+export const autoContinue = { enabled: false, pending: [], offers: [] };
 
-let timer = null;
+const timers = new Map();   // sessionId → the timer that fires its resume
+
+const find = (list, sessionId) => list.find((r) => r.sessionId === sessionId) || null;
+const without = (list, sessionId) => list.filter((r) => r.sessionId !== sessionId);
+const expired = (offer) => Date.now() > offer.resetsAt * 1000 + LIMIT_OFFER_GRACE_MS;
 
 // Injected by index.js — run-query.js imports this module, so importing it back
 // would be a cycle. Keeping the dependency one-way and explicit is clearer than
@@ -38,13 +46,29 @@ let timer = null;
 let runQuery = null;
 export function setResumeRunner(fn) { runQuery = fn; }
 
+/**
+ * Older versions saved one `pending` object and one `offer`, and older still
+ * saved them without a session: those belong to the chat last viewed (index.js
+ * loads that first).
+ */
+function records(value) {
+  const list = Array.isArray(value) ? value : value ? [value] : [];
+  const byChat = new Map();
+  for (const r of list) {
+    const sessionId = r?.sessionId || runtime.lastViewedSessionId;
+    if (sessionId && Number.isFinite(r?.resetsAt)) byChat.set(sessionId, { ...r, sessionId });
+  }
+  return [...byChat.values()];
+}
+
 export function load() {
   try {
     if (existsSync(AUTO_CONTINUE_FILE)) {
       const d = JSON.parse(readFileSync(AUTO_CONTINUE_FILE, 'utf8'));
       autoContinue.enabled = !!d.enabled;
-      autoContinue.pending = d.pending || null;
-      autoContinue.offer = d.offer || null;
+      autoContinue.pending = records(d.pending);
+      autoContinue.offers = records(d.offers ?? d.offer);
+      if (!Array.isArray(d.pending) || !Array.isArray(d.offers)) save();   // now in today's shape
     }
   } catch (e) { console.warn('Could not load auto-continue state:', e.message); }
 }
@@ -54,83 +78,79 @@ export function save() {
   catch (e) { console.warn('Could not save auto-continue state:', e.message); }
 }
 
-/** The offer, if it still means anything for the chat being looked at: same
- *  session, and not long past. */
-export function liveLimitOffer(sessionId) {
-  const o = autoContinue.offer;
-  if (!o || !sessionId) return null;
-  if (o.sessionId && o.sessionId !== sessionId) return null;
-  if (Date.now() > o.resetsAt * 1000 + LIMIT_OFFER_GRACE_MS) return null;
-  return o;
-}
+/** The resume scheduled for this chat, if any. */
+export function pendingFor(sessionId) { return find(autoContinue.pending, sessionId); }
 
-/** Does this pending/offer record belong to `sessionId`? One saved by an older
- *  version has no session, and is taken to belong to whatever asks. */
-function belongsTo(record, sessionId) {
-  return !record.sessionId || !sessionId || record.sessionId === sessionId;
+/** This chat's offer, if its reset is not long past. */
+export function liveLimitOffer(sessionId) {
+  const o = find(autoContinue.offers, sessionId);
+  return o && !expired(o) ? o : null;
 }
 
 export function clearLimitOffer(reason, sessionId) {
-  if (!autoContinue.offer || !belongsTo(autoContinue.offer, sessionId)) return;
-  const was = autoContinue.offer;
-  autoContinue.offer = null;
+  if (!find(autoContinue.offers, sessionId)) return;
+  autoContinue.offers = without(autoContinue.offers, sessionId);
   save();
   vlog(`limit offer cleared (${reason})`);
-  broadcast({ type: 'limit_offer_cleared', sessionId: was.sessionId });
+  broadcast({ type: 'limit_offer_cleared', sessionId });
 }
 
-function clearTimer() {
-  if (timer) { clearTimeout(timer); timer = null; }
+function clearTimer(sessionId) {
+  clearTimeout(timers.get(sessionId));
+  timers.delete(sessionId);
 }
 
-export function isTimerArmed() { return !!timer; }
+function setTimer(sessionId, delay) {
+  clearTimer(sessionId);
+  timers.set(sessionId, setTimeout(() => fire(sessionId), delay));
+}
+
+export function isTimerArmed() { return timers.size > 0; }
 
 /**
- * Arm (or re-arm) a resume. Safe to call on startup: the delay is recomputed
- * from `resetsAt`, so a reset that already elapsed during downtime fires almost
- * immediately. setTimeout's ~24.8-day ceiling comfortably covers a 5-hour wait.
+ * Arm (or re-arm) the resume of `pending.sessionId`. Safe to call on startup: the
+ * delay is recomputed from `resetsAt`, so a reset that already elapsed during
+ * downtime fires almost immediately. setTimeout's ~24.8-day ceiling comfortably covers a 5-hour wait.
  */
 export function schedule(pending) {
-  clearTimer();
-  autoContinue.pending = pending;
+  const { sessionId } = pending;
+  autoContinue.pending = [...without(autoContinue.pending, sessionId), pending];
   save();
   const fireAt = pending.resetsAt * 1000 + AUTO_CONTINUE_BUFFER_MS;
   const delay = Math.max(0, fireAt - Date.now());
   log('INFO', `auto-continue: ${pending.rateLimitType} limit hit; resuming at ` +
     `${new Date(fireAt).toISOString()} (in ${Math.round(delay / 1000)}s, attempt ${pending.attempts})`);
   broadcast({ type: 'auto_continue_pending', resetsAt: pending.resetsAt,
-    rateLimitType: pending.rateLimitType, attempts: pending.attempts, sessionId: pending.sessionId });
-  timer = setTimeout(fire, delay);
+    rateLimitType: pending.rateLimitType, attempts: pending.attempts, sessionId });
+  setTimer(sessionId, delay);
 }
 
+/** Cancel one chat's resume. Another chat's is left alone. */
 export function cancel(reason, sessionId) {
-  // A prompt (or a deletion) in one chat must not cancel another chat's resume.
-  if (autoContinue.pending && !belongsTo(autoContinue.pending, sessionId)) return;
-  clearTimer();
-  if (!autoContinue.pending) return;
-  const was = autoContinue.pending;
-  autoContinue.pending = null;
+  if (!pendingFor(sessionId)) return;
+  clearTimer(sessionId);
+  autoContinue.pending = without(autoContinue.pending, sessionId);
   save();
   log('INFO', `auto-continue: pending resume cancelled (${reason})`);
-  broadcast({ type: 'auto_continue_cancelled', reason, sessionId: was.sessionId });
+  broadcast({ type: 'auto_continue_cancelled', reason, sessionId });
 }
 
-function fire() {
-  clearTimer();
-  const pending = autoContinue.pending;
-  if (!pending) return;
-  if (!autoContinue.enabled) return cancel('disabled');
-  if (!isSubscriptionAuth()) return cancel('not-subscription');
-  // The chat that hit the limit — not whichever one is on screen now. A pending
-  // saved before chats could run side by side has no session; it was the one
-  // last viewed.
-  const sessionId = pending.sessionId || runtime.lastViewedSessionId;
-  if (!sessionId) return cancel('no-active-session');
-  // That chat already has a run, or every slot is taken — wait and retry rather
-  // than overlap it or be refused.
-  if (getRun(sessionId) || runningCount() >= MAX_CONCURRENT_CHATS) { timer = setTimeout(fire, 30000); return; }
+function cancelAll(reason) {
+  for (const { sessionId } of [...autoContinue.pending]) cancel(reason, sessionId);
+}
 
-  autoContinue.pending = null;
+function fire(sessionId) {
+  clearTimer(sessionId);
+  const pending = pendingFor(sessionId);
+  if (!pending) return;
+  if (!autoContinue.enabled) return cancel('disabled', sessionId);
+  if (!isSubscriptionAuth()) return cancel('not-subscription', sessionId);
+  // That chat already has a run, or every slot is taken — wait and retry rather
+  // than overlap it or be refused. With several chats due at the same reset,
+  // this is what queues the ones past the cap.
+  if (getRun(sessionId) || runningCount() >= MAX_CONCURRENT_CHATS) { setTimer(sessionId, AUTO_CONTINUE_RETRY_MS); return; }
+
+  autoContinue.pending = without(autoContinue.pending, sessionId);
   save();
   log('INFO', `auto-continue: resuming session ${sessionId} (attempt ${pending.attempts})`);
   broadcast({ type: 'auto_continue_resuming', attempts: pending.attempts, sessionId });
@@ -158,12 +178,11 @@ export function setEnabled(enabled, sessionId) {
   log('INFO', `auto-continue ${autoContinue.enabled ? 'enabled' : 'disabled'}`);
   broadcast({ type: 'auto_continue_state', enabled: autoContinue.enabled, supported: isSubscriptionAuth() });
 
-  if (!autoContinue.enabled) return cancel('disabled');
+  if (!autoContinue.enabled) return cancelAll('disabled');
 
   const offer = liveLimitOffer(sessionId);
-  if (offer && isSubscriptionAuth() && !autoContinue.pending && !getRun(offer.sessionId)) {
-    autoContinue.offer = null;
-    broadcast({ type: 'limit_offer_cleared', sessionId: offer.sessionId });
+  if (offer && isSubscriptionAuth() && !pendingFor(sessionId) && !getRun(sessionId)) {
+    clearLimitOffer('scheduled', sessionId);
     schedule(offer);
   }
 }
@@ -192,8 +211,6 @@ export function handleLimitHit(limitHit, { sessionId, model, effort, permissionM
     if (attempts > AUTO_CONTINUE_MAX_ATTEMPTS) {
       log('WARN', `auto-continue: still limited after ${AUTO_CONTINUE_MAX_ATTEMPTS} attempts — giving up`);
       broadcast({ type: 'auto_continue_gaveup', attempts: AUTO_CONTINUE_MAX_ATTEMPTS, sessionId });
-      autoContinue.pending = null;
-      save();
     } else {
       clearLimitOffer('scheduled', sessionId);
       schedule({
@@ -210,7 +227,7 @@ export function handleLimitHit(limitHit, { sessionId, model, effort, permissionM
   }
 
   log('INFO', `usage limit hit; auto-continue ${autoContinue.enabled ? 'needs subscription auth' : 'is off'}`);
-  autoContinue.offer = {
+  const offer = {
     resetsAt: limitHit.resetsAt,
     rateLimitType: limitHit.rateLimitType,
     model: model || null,
@@ -219,21 +236,19 @@ export function handleLimitHit(limitHit, { sessionId, model, effort, permissionM
     attempts: autoAttempts + 1,
     sessionId,
   };
+  autoContinue.offers = [...without(autoContinue.offers, sessionId).filter((o) => !expired(o)), offer];
   save();
   broadcast({ type: 'limit_offer', resetsAt: limitHit.resetsAt, rateLimitType: limitHit.rateLimitType, supported, sessionId });
 }
 
 /**
- * Re-arm a resume scheduled before a restart (it fires almost immediately if its
- * reset elapsed while we were down); otherwise drop a now-ineligible pending.
+ * Re-arm the resumes scheduled before a restart (one fires almost immediately if
+ * its reset elapsed while we were down); otherwise drop the now-ineligible ones.
  */
 export function rearmOnBoot() {
-  if (!autoContinue.pending) return;
-  if (autoContinue.enabled && isSubscriptionAuth() &&
-      autoContinue.pending.attempts <= AUTO_CONTINUE_MAX_ATTEMPTS) {
-    schedule(autoContinue.pending);
-  } else {
-    autoContinue.pending = null;
-    save();
-  }
+  if (!autoContinue.pending.length) return;
+  const eligible = autoContinue.enabled && isSubscriptionAuth();
+  autoContinue.pending = autoContinue.pending.filter((p) => eligible && p.attempts <= AUTO_CONTINUE_MAX_ATTEMPTS);
+  save();
+  for (const p of autoContinue.pending) schedule(p);
 }

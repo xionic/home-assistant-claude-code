@@ -351,7 +351,7 @@ async function main() {
   await diagCheck('auto-continue state is coherent', async () => {
     const ac = await getJson('/diag/autocontinue');
     assert(typeof ac.enabled === 'boolean', 'no enabled flag');
-    if (ac.pending) assert(ac.timerArmed, 'a resume is pending but no timer is armed');
+    if (ac.pending.length) assert(ac.timerArmed, 'a resume is pending but no timer is armed');
     return `${ac.enabled ? 'on' : 'off'}, ${ac.subscription ? 'subscription' : 'api-key'} auth`;
   });
 

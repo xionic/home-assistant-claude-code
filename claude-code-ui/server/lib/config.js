@@ -81,6 +81,9 @@ export const STORE_DIR = path.join(HOME_DIR, '.claude', 'projects', WORK_DIR.rep
 // ── Auto-continue on usage-limit reset (subscription auth only) ───────────────
 export const AUTO_CONTINUE_BUFFER_MS = 15000;    // resume a little past resetsAt, to be safe
 export const AUTO_CONTINUE_MAX_ATTEMPTS = 3;     // consecutive resumes before giving up
+// How long a due resume waits before trying again while its chat is busy or every
+// slot is taken. Overridable for tests.
+export const AUTO_CONTINUE_RETRY_MS = parseInt(process.env.AUTO_CONTINUE_RETRY_MS || '30000', 10);
 export const AUTO_CONTINUE_PROMPT =
   'The usage limit has reset. Please continue from where you left off.';
 

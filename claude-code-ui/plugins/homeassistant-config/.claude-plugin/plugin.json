@@ -1,7 +1,7 @@
 {
   "name": "homeassistant-config",
   "description": "Create, modify, and troubleshoot Home Assistant configuration files and Lovelace dashboards",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "author": {
     "name": "claude-homeassistant-plugins"
   },
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/validate-before-save.sh"
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/validate-before-save.py\""
           }
         ]
       }

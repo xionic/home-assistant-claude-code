@@ -24,7 +24,7 @@ With **Auto-continue on limit** on, the server resumes that chat 15 s after the 
 
 - **Subscription only** (`isSubscriptionAuth()`): API-key errors carry no reset time.
 - **5-hour only.** A weekly rejection is never scheduled, and shows as an ordinary error.
-- **The server owns the state** (`/data/auto-continue.json`: `enabled`, `pending`, `offer`),
+- **The server owns the state** (`/data/auto-continue.json`: `enabled`, `pending`, `offers`),
   because the resume has to fire with no browser open and survive a restart.
 - **The resume** is a headless `runQuery` in the chat that hit the limit, with the same
   model, effort and mode. While that chat has a run, or the cap is full, it retries every
@@ -33,12 +33,13 @@ With **Auto-continue on limit** on, the server resumes that chat 15 s after the 
   turning the toggle off. Switching or starting another chat doesn't.
 - **If the resume is limited again**, it is rescheduled for the new reset time, up to 3
   attempts, then `auto_continue_gaveup`.
-- **When nothing could be scheduled,** `offer` records the limit and the chat shows a
+- **When nothing could be scheduled,** an offer records the limit and the chat shows a
   **Resume automatically** button, which sends `set_auto_continue`; the server then schedules
   *that* offer. It goes with a new prompt in the chat, or 30 minutes after the reset
   (`LIMIT_OFFER_GRACE_MS`).
-- **There is one `pending` and one `offer` for the whole app.** If several chats hit the
-  limit together, the last to stop replaces the others, which don't resume.
+- **`pending` and `offers` hold one record per chat**, and each resume has its own timer.
+  The limit is the account's, so chats running side by side hit it together, and are due
+  together: the retry is what queues the ones past the cap.
 
 **After a rejection, trust `limitHit` and nothing else.** The query still emits a `result`
 claiming `subtype: 'success'`, and then *throws* ("You've hit your session limit …"). So once
@@ -85,5 +86,6 @@ the page has no socket and no running JS. `server/lib/notify.js` owns the settin
   focused); a dropped socket counts as not watching. When the service refuses the call, the
   app log has a WARN.
 - **The link in the notification is `/<slug>`.** The old `/hassio/ingress/<slug>` is a 404.
-- Clearing it (`clear_notification`) works only for `mobile_app_*` services.
+- It is cleared once **nothing** is waiting in any chat, question or permission prompt
+  (`clearIfSettled()`). Clearing works only for `mobile_app_*` services.
 - `frontend/js/notify.js` adds the title badge and an optional desktop `Notification`.

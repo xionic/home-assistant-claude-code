@@ -170,6 +170,7 @@ export function registerDiagRoutes(app) {
     res.json({
       enabled: autoContinue.autoContinue.enabled,
       pending: autoContinue.autoContinue.pending,
+      offers: autoContinue.autoContinue.offers,
       timerArmed: autoContinue.isTimerArmed(),
       subscription: isSubscriptionAuth(),
       activeSessionId: runtime.lastViewedSessionId,

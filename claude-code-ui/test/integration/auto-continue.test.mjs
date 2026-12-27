@@ -49,7 +49,7 @@ describe('a five-hour limit with auto-continue on', () => {
 
     const pending = await c.waitFor('auto_continue_pending');
     assert.equal(pending.attempts, 1);
-    assert.equal(h.readData('auto-continue.json').pending.resetsAt, RESET_AT,
+    assert.equal(h.readData('auto-continue.json').pending[0].resetsAt, RESET_AT,
       'persisted, so it survives a restart');
   });
 
@@ -79,7 +79,7 @@ describe('a five-hour limit with auto-continue off', () => {
 
     const offer = await c.waitFor('limit_offer');
     assert.equal(offer.resetsAt, RESET_AT);
-    assert.equal(h.readData('auto-continue.json').offer.sessionId, 'sess-live');
+    assert.equal(h.readData('auto-continue.json').offers[0].sessionId, 'sess-live');
   });
 
   test('and turning the toggle on afterwards schedules that very offer', async () => {
@@ -112,7 +112,7 @@ describe('a seven-day limit', () => {
     assert.equal(rl.rateLimitType, 'seven_day');
     await c.waitFor('sessions');
     assert.equal(c.all('limit_notice').length, 0);
-    assert.equal(h.readData('auto-continue.json').pending, null);
+    assert.deepEqual(h.readData('auto-continue.json').pending ?? [], []);
   });
 });
 
@@ -156,7 +156,7 @@ describe('a pending resume that is no longer eligible', () => {
   test('is dropped on boot instead of firing into nothing', async () => {
     const c = await h.connect();
     await c.waitFor('history');
-    assert.equal(h.readData('auto-continue.json').pending, null);
+    assert.deepEqual(h.readData('auto-continue.json').pending ?? [], []);
     assert.equal((await c.waitFor('config')).autoContinueSupported, false);
   });
 });
@@ -184,7 +184,7 @@ describe('a resume that is immediately limited again', () => {
 
   test('gives up rather than retrying forever', async () => {
     await h.waitForLog('still limited after 3 attempts — giving up', { timeout: 10000 });
-    assert.equal(h.readData('auto-continue.json').pending, null);
+    assert.deepEqual(h.readData('auto-continue.json').pending ?? [], []);
   });
 });
 
@@ -211,7 +211,7 @@ describe('a fresh prompt while a resume is scheduled', () => {
     c.send({ type: 'prompt', text: 'never mind, do this instead', permissionMode: 'bypass' });
     const cancelled = await c.waitFor('auto_continue_cancelled');
     assert.equal(cancelled.reason, 'superseded-by-prompt');
-    assert.equal(h.readData('auto-continue.json').pending, null);
+    assert.deepEqual(h.readData('auto-continue.json').pending ?? [], []);
   });
 });
 
@@ -231,5 +231,121 @@ describe('the auto-continue toggle', () => {
     await c.close();
     const c2 = await h.connect();
     assert.equal((await c2.waitFor('config')).autoContinue, true, 'and it is still on for the next tab');
+  });
+});
+
+/*
+ * The limit is the account's, so chats running side by side hit it together.
+ * Everything below failed while there was one slot for the whole app.
+ */
+const A = 'aaaaaaaa-0000-0000-0000-00000000000a';
+const B = 'bbbbbbbb-0000-0000-0000-00000000000b';
+const twoChats = { [A]: [userLine('chat a')], [B]: [userLine('chat b')] };
+const resumeOf = (sessionId, extra = {}) => ({
+  sessionId, resetsAt: RESET_AT, rateLimitType: 'five_hour', model: null, effort: null,
+  permissionMode: 'bypass', attempts: 1, ...extra,
+});
+const chatsIn = (list) => list.map((r) => r.sessionId).sort();
+async function open(h, id) {
+  const c = await h.connect();
+  await c.waitFor('history');
+  c.send({ type: 'session_switch', id });
+  await c.waitFor((m) => m.type === 'history' && m.sessionId === id);
+  return c;
+}
+
+describe('two chats limited together, auto-continue on', () => {
+  let h, a, b;
+  before(async () => {
+    h = await startServer({
+      sessions: twoChats, data: { 'auto-continue.json': { enabled: true, pending: [], offers: [] } },
+      scenario: { runs: [limitRun(), limitRun()] },
+    });
+    a = await open(h, A);
+    b = await open(h, B);
+    for (const c of [a, b]) c.send({ type: 'prompt', text: 'a long job', permissionMode: 'bypass' });
+    await a.waitFor((m) => m.type === 'auto_continue_pending' && m.sessionId === A);
+    await b.waitFor((m) => m.type === 'auto_continue_pending' && m.sessionId === B);
+  });
+  after(async () => { await h.stop(); });
+
+  test('both are scheduled', () => {
+    assert.deepEqual(chatsIn(h.readData('auto-continue.json').pending), [A, B]);
+  });
+
+  test('cancelling one leaves the other', async () => {
+    a.send({ type: 'cancel_auto_continue' });
+    await a.waitFor((m) => m.type === 'auto_continue_cancelled' && m.sessionId === A);
+    assert.deepEqual(chatsIn(h.readData('auto-continue.json').pending), [B]);
+    const again = await open(h, B);
+    await again.waitFor((m) => m.type === 'auto_continue_pending' && m.sessionId === B);
+  });
+
+  test('turning the toggle off cancels what is left', async () => {
+    a.send({ type: 'set_auto_continue', enabled: false });
+    await b.waitFor((m) => m.type === 'auto_continue_cancelled' && m.sessionId === B);
+    assert.deepEqual(h.readData('auto-continue.json').pending, []);
+  });
+});
+
+describe('two chats limited together, auto-continue off', () => {
+  let h;
+  before(async () => {
+    h = await startServer({ sessions: twoChats, scenario: { runs: [limitRun(), limitRun()] } });
+  });
+  after(async () => { await h.stop(); });
+
+  test('each keeps its own offer, and each can be taken up', async () => {
+    const a = await open(h, A);
+    const b = await open(h, B);
+    for (const c of [a, b]) c.send({ type: 'prompt', text: 'a long job', permissionMode: 'bypass' });
+    await a.waitFor((m) => m.type === 'limit_offer' && m.sessionId === A);
+    await b.waitFor((m) => m.type === 'limit_offer' && m.sessionId === B);
+
+    a.send({ type: 'set_auto_continue', enabled: true });
+    await a.waitFor((m) => m.type === 'auto_continue_pending' && m.sessionId === A);
+    assert.deepEqual(chatsIn(h.readData('auto-continue.json').offers), [B], "b's offer still stands");
+
+    b.send({ type: 'set_auto_continue', enabled: true });
+    await b.waitFor((m) => m.type === 'auto_continue_pending' && m.sessionId === B);
+    assert.deepEqual(chatsIn(h.readData('auto-continue.json').pending), [A, B]);
+  });
+});
+
+describe('two resumes due at once with room for one', () => {
+  let h;
+  before(async () => {
+    const due = Math.floor(Date.now() / 1000) - 20;
+    h = await startServer({
+      sessions: twoChats, env: { MAX_CONCURRENT_CHATS: '1', AUTO_CONTINUE_RETRY_MS: '100' },
+      data: { 'auto-continue.json': { enabled: true, offers: [],
+        pending: [resumeOf(A, { resetsAt: due }), resumeOf(B, { resetsAt: due })] } },
+      scenario: { runs: [{ steps: [{ sleep: 400 }, { text: 'one' }] }, { steps: [{ text: 'two' }] }] },
+    });
+  });
+  after(async () => { await h.stop(); });
+
+  test('the second waits its turn instead of being refused', async () => {
+    await h.waitForLog(`auto-continue: resuming session ${A}`);
+    assert.deepEqual(chatsIn(h.readData('auto-continue.json').pending), [B], 'still held while the slot is taken');
+    await h.waitForLog(`auto-continue: resuming session ${B}`);
+  });
+});
+
+describe('state saved by the version with one slot', () => {
+  let h;
+  before(async () => {
+    h = await startServer({
+      sessions: twoChats,
+      data: { 'auto-continue.json': { enabled: true, pending: resumeOf(A), offer: resumeOf(B) } },
+    });
+  });
+  after(async () => { await h.stop(); });
+
+  test('is carried over', async () => {
+    const a = await open(h, A);
+    await a.waitFor((m) => m.type === 'auto_continue_pending' && m.sessionId === A);
+    const b = await open(h, B);
+    await b.waitFor((m) => m.type === 'limit_offer' && m.sessionId === B);
   });
 });

@@ -19,10 +19,9 @@
  */
 import { randomUUID } from 'crypto';
 import { toSession } from './broadcast.js';
-import { notify, clearAttention } from './notify.js';
+import { notify } from './notify.js';
 import { getRun, chatLabel, sessionsChanged } from './runs.js';
-
-export const pendingDialogs = new Map();   // id → { payload, resolve, sessionId }
+import { pendingDialogs, clearIfSettled } from './waiting.js';
 
 export function formatQuestionDenial(toolInput, result) {
   if (!result || (!result.answers && !Array.isArray(result.byIndex))) {
@@ -79,7 +78,7 @@ export function askQuestion(toolInput, signal, sessionId) {
         // Without telling the clients, the question would sit on screen as
         // still-waiting after Stop had already ended the turn.
         toSession(sessionId, { type: 'user_dialog_cancelled', id });
-        if (!pendingDialogs.size) clearAttention();
+        clearIfSettled();
         sessionsChanged();
         resolve(null);
       }
@@ -93,7 +92,7 @@ export function answerDialog(id, result) {
   if (!entry) return false;
   pendingDialogs.delete(id);
   toSession(entry.sessionId, { type: 'user_dialog_cancelled', id });   // close it on every other tab
-  if (!pendingDialogs.size) clearAttention();
+  clearIfSettled();
   sessionsChanged();
   entry.resolve(result || null);
   return true;

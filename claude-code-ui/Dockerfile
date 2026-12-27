@@ -64,7 +64,7 @@ WORKDIR /config
 
 # Copy application files
 # (bump SCRIPTS_VER to force Docker layer re-copy on next build)
-ARG SCRIPTS_VER=31
+ARG SCRIPTS_VER=32
 COPY server/index.js /opt/server/index.js
 COPY server/lib/ /opt/server/lib/
 COPY frontend/ /opt/frontend/
@@ -73,8 +73,7 @@ COPY scripts/ /opt/scripts/
 COPY run.sh /run.sh
 
 RUN chmod +x /run.sh \
-    && chmod +x /opt/scripts/*.sh \
-    && chmod +x /opt/plugins/homeassistant-config/hooks/*.sh
+    && chmod +x /opt/scripts/*.sh
 
 # `ha-tools` — the one entry point for this app's HA helpers: states, services,
 # registries, history, automation and script traces, dashboards (Node, over the

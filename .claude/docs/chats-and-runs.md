@@ -127,8 +127,8 @@ with "The user did not answer the questions", and never sends the documented
 **Questions and permission prompts wait indefinitely.** They belong to the run, not to the
 tab that was open: phones drop the socket routinely.
 
-- They live in module-level maps (`pendingDialogs`, `pendingPermissions`), each entry with
-  its `sessionId`. Tabs viewing that chat get the card, now or whenever they open it; other
+- They live in module-level maps (`pendingDialogs`, `pendingPermissions` in `waiting.js`),
+  each entry with its `sessionId`. Tabs viewing that chat get the card, now or whenever they open it; other
   tabs see `waiting` in the list.
 - Any tab can answer, and the card closes on the rest (`permission_resolved`,
   `user_dialog_cancelled`).
