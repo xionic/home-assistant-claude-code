@@ -1,17 +1,66 @@
 # Chat UI
 
-Moved word for word from `claude-code-ui/CLAUDE.md`, which keeps the short rules.
-
 ## Chat UI notes
 
-- **Tool-call runs fold as they arrive**, not at the end of the turn — `refreshToolGroup()` runs on every call *and* every result, collapsing at ≥2 calls unless the user has opened the group (`_st.touched`, which a search hit also sets). The folded header carries the running call's name+argument, then the tool names and any failure count, so folding costs no information that was being watched.
-- **Layout is a fixed frame with one scroller.** `html, body { overflow: hidden; overscroll-behavior: none }` and `#app` sized by `js/viewport.js`; `.messages` adds `overscroll-behavior: contain`. Without these, on a *mobile browser* (not the HA app) a swipe past the end of the transcript chained to the Home Assistant page behind the ingress iframe and scrolled its header — and the app's own — out of reach.
-- **The frame is measured, not assumed — `js/viewport.js`.** `100dvh` is the wrong height inside the ingress iframe: `dvh` resolves against the *iframe's* viewport, and HA sizes that iframe against the large viewport, so on a mobile browser it hangs below the bottom of the screen while the URL bar is showing. The composer went with it, `overscroll-behavior` meant nothing in the app could scroll it back, and dragging HA's own toolbar to reach it took the app's header off the top instead. Ingress is same-origin (the access `links.js` already uses for more-info dialogs), so the module walks the frame chain, intersects the iframe's box with the topmost `visualViewport`, and publishes `--app-top` / `--app-height`; `#app` and the overlays position against those, and remeasure on resize, orientation change, visual-viewport moves and any ancestor scroll. The on-screen keyboard shrinks the same visual viewport, so the composer stays above it for free.
-  - **The `100dvh` fallback must stay reachable.** When the parent can't be read (cross-origin, no `frameElement`) the custom properties go unset, the CSS falls back to `100dvh`, and `html.viewport-unmeasured` puts `overscroll-behavior` back to `auto`. If we can't guarantee the whole app is on screen, the user has to be able to scroll the page behind us to reach it — being stranded is much worse than a swipe nudging HA.
-  - Dialogs are `position: absolute` inside `#app`, not `fixed`. Fixed would size them to the iframe again and put a centred dialog's buttons below the fold. Anything else reaching for `vh` wants `var(--app-height, 100dvh)` for the same reason.
-  - **Fitting the band has a sting in its tail, and `keepChromeOnScreen()` is the answer.** It works just as well when the page *above* us has been scrolled away: HA's panel page is over-tall for the same URL-bar reason, so dragging its toolbar scrolls it off the top, we re-fit into the space it vacated, and the app looks completely normal with HA's menu button gone. Before we measured, the app's own header vanished at the same time, which at least announced what had happened — the fix turned a self-correcting annoyance into a stable, invisible one. So we scroll the ancestor back to the top ourselves, **after a 200ms settle** (correcting mid-gesture wrestles the finger still on the screen), and only when the panel really is the page's whole content — an ancestor with scrolling of its own to do is left alone. Both halves are asserted in `ui.test.mjs`.
-- **A long chat opens on its tail** (`transcript.js`'s `renderHistory`). The server still sends every item, but only the last ~150 (moved back to a prompt, so a turn is never split) are rendered; the rest go on top a chunk at a time when the reader scrolls within 600px of the top, or all at once for Find (`renderFullHistory()` — Find walks the DOM, so it must see everything). `loadEarlier()` renders into a detached fragment with the append functions' carried state (`lastAssistantBubble`, `currentToolGroup`, `toolCallEls`) set aside, then pins the element that was first on screen so the reader does not move. A reconnect to the same chat keeps at least as much rendered as before, so the old `scrollTop` still points at the same place; a different chat opens at the bottom. Measured on a real 800-item chat with 4× CPU throttling: 1.7 s → 0.8 s to first paint.
-- **Reading transcripts is incremental** (`sessions.js`). `parseSession` caches each chat's items (a few, LRU) and on the next open reads only the bytes the CLI appended since, up to the last newline — a half-written line waits. A file that shrank or was replaced is parsed afresh. Lines beginning `{"type":"<not user/assistant>"` (the CLI's `api-request` bookkeeping was 17.7 MB of one 23 MB transcript) are skipped without `JSON.parse`. `sessionTitle` reads the file head in 64 KB chunks and caches the title, since the sessions list asks for every chat's title on each send. On the Pi this took the 23 MB chat from 0.95 s to parse (every switch/reconnect) and the 42-chat list from 0.8 s to a few ms; both were synchronous, blocking every other chat's events.
-- **Searching chats** (`search.js`, the box atop the Sessions panel). An in-memory word index of what the user typed and Claude's replies — never tool calls, tool output or thinking. Like `parseSession` it reads only what was appended since, and drops chats whose file is gone. Every query word is required, matching exactly, as a word prefix, or within one typo (two for 8+ letters). Ranking: words the user typed count 3× Claude's, a title hit adds a lot, and there is a small recency nudge. The browser filters by title immediately, then shows the server's `sessions_search` answer (`seq` discards stale ones) with a snippet. The snippet is never taken from the title message, which the row already shows highlighted; a chat that matched only there gets none. Opening a result sets `S.pendingFind`, and the find bar opens on the match once `history` arrives (`showFind`, which doesn't focus, so no phone keyboard). The index is warmed when a tab connects and on `sessions_list`, and yields between files: built cold on the Pi (55 chats / 60 MB) it took 3.3 s, longer than opening the panel and typing. Queries there take 27–61 ms; on a desktop, 134 chats / 69 MB index in 0.9 s using 14 MB of heap.
-- **`.chat-scroll` exists solely to anchor the ↑/↓ prompt arrows.** They can't be children of `.messages`: absolutely-positioned children of a scroll container scroll with its content.
-- Prompt-arrow visibility is driven by real scroll gestures only — `markProgrammaticScroll()` fences off the app's own scrolling (streaming, jumps) so a streamed token can't flash them on.
+### Layout: one fixed frame, one scroller
+
+`#app` is a fixed frame and `.messages` the only scroller. `overscroll-behavior` (`none` on
+the page, `contain` on the scroller) stops a swipe past the end from scrolling the Home
+Assistant page behind the iframe, which carried both headers out of reach.
+
+**The frame is measured (`js/viewport.js`), not assumed.** HA sizes the ingress iframe for a
+phone with its URL bar *hidden*, so `100dvh` inside it runs past the bottom of the screen and
+takes the composer with it. Ingress is same-origin, so the module walks up the frames,
+intersects the iframe with the top window's `visualViewport`, and publishes `--app-top` and
+`--app-height`. The on-screen keyboard shrinks the same viewport, so the composer stays above it.
+
+- **Use `var(--app-height, 100dvh)`, never bare `vh`**, and place dialogs with
+  `position: absolute` inside `#app`, not `fixed`, which sizes them to the iframe again.
+- **Keep the `100dvh` fallback reachable.** When the parent can't be read, the properties go
+  unset and `html.viewport-unmeasured` allows scroll chaining again: if the app might not
+  fit, the user must be able to scroll the page behind it.
+- **`keepChromeOnScreen()` scrolls HA's page back to the top.** Dragging HA's toolbar pushes
+  it off screen, and because the app refits to the space, HA's menu button would be gone with
+  no sign why. It waits 200 ms for the gesture to finish, and leaves alone an ancestor that
+  has scrolling of its own. `ui.test.mjs` covers both.
+- **`.chat-scroll` exists to anchor the ↑/↓ prompt arrows**; as children of `.messages` they
+  would scroll away. Call `markProgrammaticScroll()` before the app scrolls by itself, or
+  streamed text flashes the arrows on.
+
+### Transcript
+
+- **Tool calls fold as they arrive** (`refreshToolGroup()`), from the second one, unless the
+  user or a search hit opened the group (`_st.touched`). The folded header names the running
+  call, then the tools used and any failures.
+- **A long chat renders only its tail**: the last 150 items or so, moved back to a prompt so
+  no turn is split. More goes on top when the reader comes within 600 px, or everything at
+  once for Find, which walks the DOM (`renderFullHistory()`). The server always sends every item.
+- **`loadEarlier()` renders into a fragment** with the append functions' state
+  (`lastAssistantBubble`, `currentToolGroup`, `toolCallEls`) set aside, then keeps the first
+  visible element where it was. New state carried between appends has to be set aside too.
+- **A reconnect to the same chat** keeps as much rendered as before, so the reader's position
+  holds. A different chat opens at the bottom.
+
+### Reading transcripts (`sessions.js`)
+
+Transcripts reach tens of MB, and reading one is synchronous, so it blocks every chat's
+events. On the Pi, a 23 MB chat took about a second per switch before these:
+
+- `parseSession` caches 6 chats and reads only what was appended since, up to the last
+  newline. A file that shrank or was replaced is read afresh.
+- Lines whose type isn't user or assistant are skipped without `JSON.parse`; they were most
+  of that file.
+- `sessionTitle` reads the start of the file in 64 KB chunks and caches the title.
+
+### Searching chats (`search.js`)
+
+- An in-memory index of what the user typed and Claude's replies, **never tool calls, tool
+  output or thinking**. It also reads only what was appended, and yields between files. It is
+  warmed when a tab connects: a cold build takes a few seconds on the Pi.
+- **Matching:** every query word is required, exactly, as a prefix, or with one typo (words of
+  4+ letters; two typos from 8). At most 30 results.
+- **Ranking:** the user's words count 3× Claude's, a title match adds a lot, recency a little.
+- The browser filters titles at once, then shows the server's answer. `seq` discards stale
+  answers; don't compare the query text, which the server may shorten.
+- Opening a result sets `S.pendingFind`, and the find bar opens on it once `history` arrives,
+  without focus, so a phone keeps its keyboard down.

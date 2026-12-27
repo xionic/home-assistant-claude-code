@@ -1,206 +1,124 @@
 # ha-tools and Home Assistant logs
 
-Moved word for word from `claude-code-ui/CLAUDE.md`, which keeps the short rules.
-
-Patterns for interacting with HA at runtime:
-
-| Tool | Use case | Auth |
-|------|----------|------|
-| **ha-tools state / states-filter / entities / template / call …** | Entity states, registry search, Jinja templates, service calls (`call` changes HA) | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools running / trace-stuck / trace-timeline / trace-summary / traces** | Automation **and script** traces (`--domain script\|automation`, or `script.x`), what is executing right now and for how long, and which step an unfinished run is waiting on. `trace` / `trace-latest` print the whole raw trace | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools history** / **stats** | State history / long-term statistics over a window (a trailing hours number, `--hours`, `--days`, or `--from`/`--to`) — wraps `history/history_during_period` + `recorder/statistics_during_period` | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools timeline** | Several entities' state changes merged onto one clock (`--between HH:MM-HH:MM`) — the core automation-debugging move | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools automation** | `list` / `show` (config HA has loaded) / `yaml` (its block in `automations.yaml`, numbered) | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools config-check** / **reload** | Validate config then reload a domain — REST-only, previously hand-rolled curl. Both read the Core log across the call to catch per-entity errors HA only logs (`--no-log-scan` opts out); `reload --expect <entity_id>` asserts the entity materialised | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools trace-watch** | Block until an automation actually fires, then report the trace (incl. condition-blocked runs). Waits 100s by default | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools lovelace** | Lovelace dashboards (list / get / save / create / delete) over WebSocket | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools logs** | Core / host / Supervisor / per-app logs via the Supervisor journald endpoints | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools label** / **entity** / **device** / **entries** / **reload-entry** | Registry edits (`commands/registry-edit.cjs`): labels (`label list\|create\|add\|remove` on an entity or device — by label id or name, merging because HA's update replaces the list; `--create` to make a missing one), entity rename / friendly name / remove, device remove (`remove_config_entry`; `--entry` when it has several), config-entry listing, and `reload-entry <entry_id\|domain\|title>` (refuses an ambiguous match, polls past `setup_in_progress`, exits 1 unless `loaded`) | `$SUPERVISOR_TOKEN` auto |
-| **ha-tools repairs** / **http** / **ws** | Settings → Repairs (`repairs/list_issues`, `ignore_issue`); the HTTP server settings, which since HA 2026.8 live in `.storage/http` and ignore the `http:` YAML (`http show`, `http set k=v --yes`: configure → wait out the restart → **promote**, or HA reverts it after 5 min with another restart — see `commands/system.cjs`); any raw WebSocket command | `$SUPERVISOR_TOKEN` auto |
-| **REST curl** | States, services (`/api/...`) | `Authorization: Bearer $SUPERVISOR_TOKEN` |
-| **Direct YAML edit** | YAML-mode dashboards & all config files in `/config` | file is on disk, no auth |
-
 ### ha-tools
 
-`ha-tools` is this app's one CLI — a single name, on purpose. The consumer is an
-agent: two spellings of a tool are a choice it has to make for no benefit, and every
-alias is another line in the context it carries. (The third-party `ha-ws-client`
-binary and the `ha-history` / `ha-stats` / `ha-timeline` / `ha-lovelace` / `ha-logs`
-shortcuts were removed outright, along with the duplicate commands `trace-debug`,
-`history-full`, `states-json` and `watch` — a clean break, no compatibility shims.)
-`ha-tools --help` maps every HA command available in the container. `ha-tools.sh`
-execs Node for everything except `logs`, which is a bash script.
+`ha-tools` is the app's one CLI, on purpose. Its user is an agent: a second spelling is a
+choice it has to make for no benefit, and every alias is more context to carry. The full
+command reference is `ha-tools --help`, `ha-tools <command> --help`, and the plugin's
+`SKILL.md`, which is what the agent reads: update it with any change here.
 
-The WebSocket subcommands share `scripts/lib/ha-ws.cjs`, which owns the connect →
-`auth_required` → `auth_ok` handshake and turns each command into a promise keyed
-on the message id. Add a new helper by adding a definition to `commands/*.cjs`
-(see below) — not a function in `ha-tools.cjs`, and not another top-level script.
+`ha-tools.sh` execs `ha-tools.cjs` for everything except `logs` (a bash script). Commands
+use the WebSocket API (`ws://supervisor/core/api/websocket`) with `$SUPERVISOR_TOKEN`;
+`config-check` and `reload` are REST-only. Dashboards are WebSocket-only
+(`/api/lovelace/*` is a 404).
 
-#### One tool, one contract (`commands/*.cjs`)
+#### Adding a command (`commands/*.cjs`)
 
-`ha-tools.cjs` is only a dispatcher: it loads every module in `commands/` into one
-table and generates `--help` from it. Each command is a plain definition —
-`{ name, usage, summary, flags, min, examples, run }` — and `lib/ha-command.cjs`
-supplies argument parsing, `--help` (stdout, exit 0, with examples), usage errors
-(stderr, exit 2), the HA-timezone clock and the output shapes. A new command is its
-definition and its `run()`; `ha-tools.sh` has no command list to forget. Definition
-options beyond the above: `formats: ['tsv']` (extra `--format` values), `ws: false`
-(REST-only commands — `config-check` and `reload` — must not need a WebSocket to
-work), `validate(parsed)`, `mutates: true` (marks the command `[changes HA]` in the
-help — an agent under a permission mode should be able to tell a read from a write),
-and `listing` / `range` / `showAge`, which opt in to `--max-items`, `--from`/`--to` and
-`--show-age`.
+`ha-tools.cjs` loads every module in `commands/` and generates the help. A command is a
+definition, and `lib/ha-command.cjs` gives it argument parsing, `--help`, usage errors
+(exit 2), the clock and the output shapes:
 
-- **Shared flags work in any position**, including before the command
-  (`ha-tools --json state x`): `--json`, `--compact`, `--format`, `--no-headers`,
-  `--utc`. **A command accepts a flag only if it acts on it**: `--max-items`,
-  `--from`/`--to` and `--show-age` are opt-in per command, and an undeclared flag is a
-  usage error — an ignored flag is an agent believing it filtered when it didn't.
-  (`--no-timestamps` was accepted by everything and honoured by nothing; it is gone.)
-  `--compact` is lossless: a list is one line per item, a document is its complete JSON
-  on one line — never a prefix of it.
-- **`--json` is one envelope everywhere**, on one line:
-  `{"success":…,"command":…,"data":…,"count"?:…,"timezone"?:…}`. A list command's
-  `data` is the array and `count` its length; `timezone` is present whenever the
-  command formatted times, so the zone travels with them. **`success` always agrees
-  with the exit code**: a failure prints `{"success":false,"command":…,"error":…}`
-  (an invalid `config-check` or a `reload --expect` that missed keeps its `data`
-  too), on top of the stderr message and the non-zero exit. The default output of a
-  *document* command (`lovelace get`, `automation show`, `config-check`, `reload`,
-  `state`, the traces) is the bare pretty JSON, so `lovelace get x > f` followed by
-  `lovelace save f` round-trips — and `save` accepts a `--json` envelope too.
-- **Windows are spelled one way across `history`, `stats`, `timeline`, `logbook`,
-  `attrs`:** a trailing hours number (`history x 6`), `--hours N`, `--days N` (may be
-  a fraction), or `--from`/`--to`. Two of the first three is a usage error, not a
-  quiet pick. With no `--to` no `end_time` is sent: HA reads that as "up to now".
-  (They used to mean two different things — a date range under `ha-tools`, "last N hours"
-  under `ha-ws-client` — which is why they were merged.)
-- **Where the Go tool re-serialised HA's data through a struct** (dropping most
-  fields), `data` is HA's raw value — a superset, which `npm run test:parity` checks.
-- **`fire-event` is new** — SKILL.md documented it but the Go tool never had it.
-- **`ha-history` / `ha-stats` used to print HA's raw object by default**; now `--json` is
-  the envelope (the raw points are its `data`) and the default is text.
-- **`trace-watch` waits 100s by default**, not 15 minutes: a foreground command is cut off at
-  about two minutes, so a longer default meant the agent never saw a result. For a longer wait
-  it passes `--timeout` and runs the command in the background.
-- **`call` stops waiting too** (default 100s, `--timeout`, or `--no-wait` = 2s, enough to catch HA
-  refusing the call). HA answers `call_service` only when the service finishes — for `automation
-  trigger` or a script, the whole run — and a real session's trigger outlived the foreground limit,
-  was backgrounded, and became an unwatched real action. Past the wait it exits 0 with
-  `completed: false`; closing the socket does not cancel the call (HA runs WS handlers as
-  background tasks).
+- **Basics:** `name`, `usage`, `summary`, `details`, `examples`, `flags`, `flagHelp`,
+  `min`, `max`, `validate(parsed)`, `run(ctx)`.
+- **`mutates: true`** marks it `[changes HA]` in the help, so an agent can tell a read
+  from a write; `mutatesNote` says which parts do.
+- **`ws: false`** for a REST-only command, which must work without a WebSocket.
+- **`listing`, `range`, `showAge`** opt in to `--max-items`, `--from`/`--to` and
+  `--show-age`. `formats: ['tsv']` adds a `--format`.
 
-#### Traces, scripts and running work (`commands/traces.cjs`)
+Also add its name to a category in `ha-tools.cjs`, or the help lists it under "Other".
 
-HA's trace API is domain-generic (`trace/list` / `trace/get` take `domain:
-"automation" | "script"`); the Go tool hard-coded `automation`. Every trace command now
-takes `--domain script|automation` **or** reads it from `script.x` / `automation.x`
-(a conflict is exit 2; a bare name tries automation first and falls back to script,
-saying so on stderr).
+#### The output contract
 
-- **item_id.** An automation's trace key is its `attributes.id`. A script's was verified
-  live to be its **object id** (`nick_blind_creep_open`); the resolver still checks the
-  trace list and falls back to the registry `unique_id`, rather than assuming.
-- **Newest run = newest `timestamp.start`, never "the first listed".** HA lists traces
-  **oldest first** (verified live), so the Go tool's `traces[0]` "latest" was actually
-  the *oldest* stored run for `trace-latest` / `trace-summary` / `automation-config`.
-- **Script steps are `sequence/…`, not `action/…`.** The Go tool's `trace-actions` kept
-  only `action/` paths, so it was empty for scripts; it is now every step except
-  top-level trigger/condition. Nested paths (`sequence/1/parallel/0/sequence/2`,
-  `…/choose/0/sequence/0`, `…/default/0`, `…/if/condition/0`, `…/then/0`,
-  `…/repeat/sequence/0`) resolve back into the config via `lib/ha-trace.cjs`'s
-  `configAt()`. HA writes the word `condition` under `if` where the config has the
-  list directly — a real-instance finding the fixtures didn't have.
-- **Timeline and vars are chronological.** The Go tool iterated a map, so order was random.
-- **`running`** lists scripts that are `on` and automations with `current > 0` (an
-  automation's `on` only means *enabled*), joined to the running traces (`state:
-  running`) for how long. If no running trace is stored the duration is `null`/`?` —
-  never guessed from `last_triggered`. The **effect** column states what the mode does
-  to the next trigger (`single` → dropped, `queued` → queues or drops when full, …);
-  it never says "stuck", per the design rules below.
-- **`trace-stuck`** finds open steps: one a trace records as mid-wait (`delay` with
-  `done: false`, `wait` with `completed: false`), or the trace's own `last_step` with no
-  result yet. The first kind is *explicit*; the second is flagged `[inferred from
-  last_step]`. A parallel script can wait in several branches — all are listed, deepest
-  first. A step with a `child_id` (a script call) is followed into the child's run, to a
-  depth of 5. A `wait_template` is rendered once, now, without the run's variables
-  (and says so); `--no-render` skips that.
+- **A command accepts a flag only if it acts on it.** An ignored flag is an agent
+  believing it filtered when it didn't. The shared flags (`--json`, `--compact`,
+  `--format`, `--no-headers`, `--utc`) work in any position.
+- **`--json` is one envelope, on one line:**
+  `{"success":…,"command":…,"data":…,"count"?:…,"timezone"?:…}`. **`success` always
+  agrees with the exit code.** A failure has `error`, and keeps its `data` where there is
+  some (an invalid `config-check`, a `reload --expect` that missed). `data` is HA's raw value.
+- **`--compact` is lossless:** one line per item, or the complete document on one line.
+- **A document command prints bare JSON by default**, so `lovelace get x > f` then
+  `lovelace save f` round-trips.
+- **Windows are spelled one way** (`history`, `stats`, `timeline`, `logbook`, `attrs`): a
+  trailing hours number, `--hours`, `--days`, or `--from`/`--to`. Two of the first three
+  is a usage error. With no `--to`, no `end_time` is sent, which HA reads as "up to now".
+- **Nothing waits longer than about 100 s by default.** The agent's foreground commands
+  are cut off at about two minutes, so a longer default meant it never saw the result.
+  `trace-watch` and `call` default to 100 s and take `--timeout`; `call --no-wait` waits
+  2 s, enough to catch a refusal. HA answers a service call only when the service
+  *finishes* (for a script, the whole run). Past the wait, `call` exits 0 with
+  `completed: false`, and the action carries on in HA.
 
 #### Design rules (the consumer is an agent, not a person)
 
-These came out of a real debugging session's feedback and are worth holding to,
-because the failure modes are asymmetric: a human discards a bad diagnostic, an
-agent believes it and spends three tool calls acting on it.
+A person discards a bad diagnostic; an agent believes it and spends three calls acting on it.
 
 - **Never state an inferred cause as fact.** Say what failed
-  (`websocket automation/config failed (…)`), not what you guess caused it. The
-  the old upstream `ha-ws-client automation-config` announced "blueprint automation with
-  no stored traces" from a branch that can only run when the automation is *not*
-  a blueprint, and while traces exist — that message cost an agent several calls.
-- **Empty is `[]`, broken is a non-zero exit.** `success: true` with a `null`
-  payload is indistinguishable from a failed query, so an agent abandons the tool.
-  `timeline` goes further and names entities that returned nothing at all, since
-  "no events" and "you typo'd the entity_id" otherwise look identical.
-- **Output shape is an API.** Flat rows with a header, or JSON with a documented
-  top level. If the shape is unknown-nested, the caller writes a recursive walker
-  to find the payload — a whole tool call spent on plumbing.
-- **Do the plumbing here.** Merging several entities' histories onto one clock is
-  the common debugging move, so it's `timeline`, not a script the agent rewrites
-  each session.
+  (`websocket automation/config failed (…)`), not what you guess caused it.
+- **Empty is `[]`, broken is a non-zero exit.** `success: true` with `null` looks like a
+  failed query. `timeline` also names entities that returned nothing, since "no events"
+  and a mistyped entity_id otherwise look the same.
+- **Output shape is an API.** Flat rows with a header, or JSON with a documented top level.
+- **Do the plumbing here**, so the agent doesn't write the same script every session.
+
+#### Traces, scripts and running work (`commands/traces.cjs`)
+
+Commands take `--domain script|automation` or read it from `script.x` / `automation.x`. A
+bare name tries automation, then script. The traps are in HA's API:
+
+- **HA lists traces oldest first.** The newest run is the newest `timestamp.start`, never
+  the first listed. `traces --json` keeps HA's order.
+- **Trace keys:** an automation's is its `attributes.id`; a script's is its object id,
+  with the registry `unique_id` as fallback.
+- **Script steps are `sequence/…`, automation steps `action/…`.** Nested paths
+  (`sequence/1/parallel/0/sequence/2`) resolve into the config with `configAt()`
+  (`lib/ha-trace.cjs`). HA writes `condition` under `if` where the config has the list directly.
+- **`running`** counts automations with `current > 0`, since `on` only means enabled. An
+  unknown duration is `null`/`?`, never guessed from `last_triggered`. The effect column
+  says what the mode does to the next trigger; it never says "stuck".
+- **`trace-stuck`** lists every open step. One the trace records as waiting is explicit;
+  one taken from `last_step` is marked `[inferred from last_step]`. It follows script
+  calls 5 deep, and renders a `wait_template` as of now, without the run's variables.
+
+#### Commands with a trap
+
+- **`config-check`, `reload`:** HA only *logs* a per-entity error, so both read the Core
+  log across the call (`--no-log-scan` opts out). `reload --expect <entity_id>` asserts
+  that the entity appeared.
+- **`label add/remove`:** HA's update *replaces* the label list, so these merge first.
+- **`http`:** HA 2026.8+ keeps HTTP settings in `.storage/http` and ignores `http:` in
+  YAML. `http set` restarts HA and must then **promote** the change, or HA reverts it
+  after 5 minutes with another restart.
+- **`reload-entry`** refuses an ambiguous match, and exits 1 unless the entry ends `loaded`.
 
 #### Time
 
-`lib/ha-time.cjs` is the only place that formats a timestamp. Everything prints
-Home Assistant's configured timezone (fetched per-run via `get_config`) with an
-explicit offset — `2026-08-12 23:27:42+01:00` — and `--utc` opts out.
+`lib/ha-time.cjs` is the only place that formats a timestamp: Home Assistant's timezone,
+with an explicit offset (`--utc` opts out). HA hands out epoch floats (history), UTC ISO
+(attributes) and local time (`now()` in templates); `toMillis()` normalises all three.
 
-The image's clock is UTC. `run.sh` exports `TZ` from the Supervisor's timezone
-(`bashio::info.timezone`) so the agent's own shell scripts (`date -d 17:00`) are
-local — but ha-tools never relies on that: it formats with HA's zone explicitly,
-and parses zoneless `--from`/`--to` as UTC, so a missing or stale `TZ` changes nothing. HA also
-hands out three formats depending on the API — epoch floats (history), UTC ISO
-(state attributes), local (`now()` in templates) — and an agent doing arithmetic
-across two of them gets it wrong quietly. `toMillis()` normalises all three.
+`run.sh` sets `TZ` to HA's zone for the agent's own shell scripts. `ha-tools` never
+relies on it, and **reads a zoneless `--from`/`--to` as UTC**.
 
-`ha-ws-client` was a third-party MIT Go binary
-([schoolboyqueue/home-assistant-blueprints](https://github.com/schoolboyqueue/home-assistant-blueprints)
-v1.8.1, downloaded per-arch in the Dockerfile) and was deliberately left alone while it
-was good enough. **It was absorbed on 2026-10-18**: it hard-coded the `automation` trace
-domain, reported the *oldest* run as the latest, panicked now and then ("concurrent write
-to websocket connection" in `stats-multi`), and could not be extended without owning Go
-and cross-compilation. Its name is not kept as an alias (one name for the agent);
-`scripts/commands/NOTICE` carries its MIT licence.
-**`npm run test:parity` is the regression net**: it runs the pinned old binary and the
-built-in implementation against the same fake Home Assistant and compares their `--json`
-for every command, with each *intended* difference written down in the test (anything
-else is a regression). Run it before changing a ported command.
+#### Parity with ha-ws-client
 
-Everything here connects to
-`ws://supervisor/core/api/websocket` with `$SUPERVISOR_TOKEN`. Lovelace is
-WebSocket-only (the REST `/api/lovelace/*` endpoints 404). Full command reference
-is in `plugins/homeassistant-config/skills/homeassistant-config/SKILL.md`.
+`ha-tools` replaced a third-party Go binary, `ha-ws-client` (MIT, see
+`scripts/commands/NOTICE`). `npm run test:parity` runs the pinned old binary and ours
+against the same fake HA and compares their `--json`. Intended differences are written
+down in the test; anything else is a regression. Run it before changing a ported command.
 
 ### Logs — journald only (HA 2025.11+)
 
-**`/config/home-assistant.log` no longer exists** on HAOS/Supervised, and the Core
-REST endpoint **`/api/error_log` was removed with it** — it returns 404 while
-remaining listed in the HA developer docs, so it looks available and isn't.
-Verified against Core 2026.8.1: `/api/config` and `/api/states` answer 401
-unauthenticated (route present) while `/api/error_log` answers 404, same as a
-nonexistent route.
+**`/config/home-assistant.log` and `/api/error_log` are gone.** The second is a 404 even
+though HA's developer docs still list it. Logs come from the Supervisor: `core/logs`,
+`host/logs`, `supervisor/logs`, `addons/self/logs`, `host/logs/identifiers[/<id>]`,
+`host/logs/boots` (`?lines=N`, `?boot=N`, `?verbose`, `?follow`). They return plain text
+with ANSI colours, which need stripping. `scripts/ha-logs.sh` (`ha-tools logs`) does this;
+`ha-context.sh` reads `core/logs` for the startup context.
 
-Logs now come from the Supervisor's journald endpoints, which need `hassio_api`
-(config.yaml grants it): `core/logs`, `host/logs`, `supervisor/logs`,
-`addons/self/logs`, `host/logs/identifiers[/<id>]`, `host/logs/boots`. They take
-`?lines=N`, `?boot=N`, `?verbose`, `?follow`, return **plain text**, not JSON,
-and **colour it with ANSI escapes** — strip with `sed 's/\x1b\[[0-9;]*m//g'` or
-the codes land in whatever you generate. `scripts/ha-logs.sh` (exposed as
-`ha-tools logs`) wraps all of this; `section_recent_errors()` in `ha-context.sh` uses
-`core/logs` for the startup context.
-
-**Validate on the HTTP status, never on the body.** This endpoint's removal went
-unnoticed for months precisely because `section_recent_errors()` only checked for
-*empty* output: the body `404: Not Found` is short, non-empty, plausible text, so
-it was pasted into Claude's context as though it were the error log. Content
-sniffing can't fix that either — only Core/host/Supervisor logs are
-timestamp-first; an app's log is raw container stdout with no guaranteed shape.
+- **Validate on the HTTP status, never on the body.** `404: Not Found` is short,
+  plausible text, and was once pasted into Claude's context as if it were the error log
+  for months. An app's log has no fixed format, so the content can't tell you.
+- An unknown identifier answers **200 with an empty body**, like a quiet one; `ha-logs.sh`
+  checks the identifier list to tell them apart.
