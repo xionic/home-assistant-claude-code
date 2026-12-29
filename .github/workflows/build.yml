@@ -36,6 +36,12 @@ on:
         type: boolean
         default: false
 
+# One run at a time per branch, queued rather than cancelled: two runs of one
+# release branch must not race to publish or promote.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   ARCHITECTURES: '["amd64", "aarch64"]'
   IMAGE_NAME: claude-code-ui
@@ -145,6 +151,13 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
             echo "Forced rebuild of ${VERSION}."
           elif docker manifest inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1; then
+            # On a release branch an existing image is an error, not a skip:
+            # promote only ever moves master to the commit this run published,
+            # so master's source always matches the image users pull.
+            if [[ "${GITHUB_REF}" == refs/heads/release/* ]]; then
+              echo "::error::${VERSION} is already published, so this branch can't be released as ${VERSION}: release a new version. (A published version is never promoted again, since this branch may no longer hold the commit its image was built from.)"
+              exit 1
+            fi
             echo "publish=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Version ${VERSION} is already published — skipping. Bump the version in config.yaml to cut a release."
           else
@@ -224,15 +237,12 @@ jobs:
   promote:
     name: Move master to the release
     # Last step of a release branch: only now does master, which is what Home
-    # Assistant reads, name the new version. Runs when the image was published
-    # here, or already existed (a re-run after a failed promote). A push made
-    # with GITHUB_TOKEN doesn't trigger this workflow again, which is as well:
-    # there would be nothing left to do.
+    # Assistant reads, name the new version. Only after this run published the
+    # image, so master moves to exactly the commit the image was built from. A
+    # push made with GITHUB_TOKEN doesn't trigger this workflow again, which is
+    # as well: there would be nothing left to do.
     needs: [version, manifest]
-    if: >-
-      always() && startsWith(github.ref, 'refs/heads/release/') &&
-      needs.version.result == 'success' &&
-      (needs.manifest.result == 'success' || needs.version.outputs.publish == 'false')
+    if: startsWith(github.ref, 'refs/heads/release/') && needs.manifest.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -243,9 +253,8 @@ jobs:
       - name: Fast-forward master
         run: |
           # Plain push, never --force: if master has moved on since the release
-          # branch was cut this fails, and nothing is offered: pull master and
-          # run tools/release.sh again. The image is already published, so the
-          # re-run only promotes.
+          # branch was cut this fails, and nothing is offered. The image is
+          # published, so don't re-run: release a new version from master.
           git push origin "HEAD:refs/heads/master"
           git push origin --delete "${GITHUB_REF_NAME}"
           echo "::notice::master is now at ${{ needs.version.outputs.version }}; Home Assistant will offer it."

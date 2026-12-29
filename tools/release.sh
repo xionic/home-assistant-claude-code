@@ -11,7 +11,8 @@
 # master. CI then tests that branch, publishes the image, and only after the
 # publish succeeds fast-forwards master to it (the `promote` job in
 # .github/workflows/build.yml). If anything fails, master and users are
-# untouched: fix it on master and run this again with the same version.
+# untouched. A test failure publishes nothing, so fix it on master and run this
+# again with the same version; once a version is published it can't be reused.
 #
 # The commit is built in a throwaway worktree from HEAD, so only committed work
 # is released. Uncommitted changes in this checkout (another session's, say)
@@ -64,5 +65,7 @@ users are offered the update only at that last step.
   Watch it:   prsecret github -- gh run list --repo xionic/home-assistant-claude-code --branch $BRANCH
   Afterwards: git pull --ff-only     (brings the release commit into this checkout)
 
-If CI fails, master is unchanged: fix it on master and run this again.
+If the tests fail, master is unchanged: fix it on master and run this again.
+If only the last step fails (master moved on meanwhile), $VERSION is published
+but not offered: release a new version rather than re-running this one.
 DONE

@@ -146,8 +146,13 @@ Land changes with the version untouched, under `## Unreleased` at the top of
 pushed to master. It renames `## Unreleased`, bumps `config.yaml` and pushes that
 commit to `release/1.20.0`. CI tests the branch, publishes the image, and only then
 fast-forwards master (the `promote` job). So users are offered the version only once
-its image exists. If CI fails, master is untouched: fix it on master and run the
-script again. After it succeeds, `git pull --ff-only`.
+its image exists. If the tests fail, master is untouched: fix it on master and run
+the script again. After it succeeds, `git pull --ff-only`.
+
+**A published version is never promoted later.** `promote` moves master only to the
+commit its own run just published, so master's source always matches the image. A
+release branch whose version is already in GHCR fails outright. If promote itself
+fails (master moved on), the version is published but not offered: release a new one.
 
 1.19.0 was bumped on master directly: it was offered while CI was still running, its
 tests then failed, and updates failed until a fix was published. A bump on master
