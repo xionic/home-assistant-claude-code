@@ -12,11 +12,17 @@ name: Build app image
 # version that hasn't been published yet — ordinary commits are a no-op, and a
 # release is a deliberate version bump. See claude-code-ui/CLAUDE.md § Releasing.
 #
+# A release is pushed to a release/<version> branch (tools/release.sh), not to
+# master: this workflow tests it, publishes the image, and only then fast-forwards
+# master to it (`promote`), so users are never offered a version with no image.
+# A bump pushed straight to master still publishes, but is offered before the
+# tests have run and while the image builds; the version job warns about it.
+#
 # Pull requests (Dependabot's Agent SDK bumps, mainly — see .github/dependabot.yml)
 # run the tests and the image smoke test but never publish anything.
 on:
   push:
-    branches: [master]
+    branches: [master, "release/**"]
     paths:
       - "claude-code-ui/**"
   pull_request:
@@ -144,6 +150,9 @@ jobs:
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Releasing ${VERSION}."
+            if [ "${GITHUB_REF}" = "refs/heads/master" ]; then
+              echo "::warning::${VERSION} was bumped on master directly, so Home Assistant offered it before this run tested and published it. Release with tools/release.sh instead."
+            fi
           fi
 
   init:
@@ -211,3 +220,32 @@ jobs:
             latest
           cosign: "false"
           container-registry-password: ${{ secrets.GITHUB_TOKEN }}
+
+  promote:
+    name: Move master to the release
+    # Last step of a release branch: only now does master, which is what Home
+    # Assistant reads, name the new version. Runs when the image was published
+    # here, or already existed (a re-run after a failed promote). A push made
+    # with GITHUB_TOKEN doesn't trigger this workflow again, which is as well:
+    # there would be nothing left to do.
+    needs: [version, manifest]
+    if: >-
+      always() && startsWith(github.ref, 'refs/heads/release/') &&
+      needs.version.result == 'success' &&
+      (needs.manifest.result == 'success' || needs.version.outputs.publish == 'false')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fast-forward master
+        run: |
+          # Plain push, never --force: if master has moved on since the release
+          # branch was cut this fails, and nothing is offered: pull master and
+          # run tools/release.sh again. The image is already published, so the
+          # re-run only promotes.
+          git push origin "HEAD:refs/heads/master"
+          git push origin --delete "${GITHUB_REF_NAME}"
+          echo "::notice::master is now at ${{ needs.version.outputs.version }}; Home Assistant will offer it."

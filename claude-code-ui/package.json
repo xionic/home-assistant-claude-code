@@ -5,15 +5,15 @@
   "type": "module",
   "description": "Development/test manifest for the Claude Code Chat app. NOT shipped in the image — server/package.json is the runtime manifest.",
   "scripts": {
-    "test": "NODE_PATH= node --test test/unit/ test/integration/ test/cli/",
-    "test:unit": "NODE_PATH= node --test test/unit/",
-    "test:server": "NODE_PATH= node --test test/integration/",
-    "test:cli": "NODE_PATH= node --test test/cli/",
-    "test:browser": "NODE_PATH= node --test test/browser/",
+    "test": "NODE_PATH= TMPDIR=/var/tmp node --test test/unit/ test/integration/ test/cli/",
+    "test:unit": "NODE_PATH= TMPDIR=/var/tmp node --test test/unit/",
+    "test:server": "NODE_PATH= TMPDIR=/var/tmp node --test test/integration/",
+    "test:cli": "NODE_PATH= TMPDIR=/var/tmp node --test test/cli/",
+    "test:browser": "NODE_PATH= TMPDIR=/var/tmp node --test test/browser/",
     "test:parity": "NODE_PATH= node test/parity/run.mjs",
     "test:live": "NODE_PATH= node test/live/run.mjs"
   },
-  "//scripts": "NODE_PATH is cleared because some hosts export a global one, which would otherwise satisfy imports from outside this project and hide a missing dependency.",
+  "//scripts": "NODE_PATH is cleared because some hosts export a global one, which would otherwise satisfy imports from outside this project and hide a missing dependency. TMPDIR is on disk because /tmp is often tmpfs, where a deleted and rewritten file gets a new inode; on ext4, as on CI, it can get the old one back. A test that passed only on tmpfs once broke a release.",
   "devDependencies": {
     "express": "^4.21.0",
     "puppeteer-core": "^24.0.0",

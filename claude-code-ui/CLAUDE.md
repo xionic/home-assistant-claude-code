@@ -142,11 +142,16 @@ been published, users' updates fail. CI runs on every push touching
 `claude-code-ui/**`, but publishes only a version GHCR doesn't have yet.
 
 Land changes with the version untouched, under `## Unreleased` at the top of
-`CHANGELOG.md`. To cut a release:
+`CHANGELOG.md`. To cut a release, run **`tools/release.sh 1.20.0`**, never a bump
+pushed to master. It renames `## Unreleased`, bumps `config.yaml` and pushes that
+commit to `release/1.20.0`. CI tests the branch, publishes the image, and only then
+fast-forwards master (the `promote` job). So users are offered the version only once
+its image exists. If CI fails, master is untouched: fix it on master and run the
+script again. After it succeeds, `git pull --ff-only`.
 
-1. Rename the `## Unreleased` heading to the new version number
-2. Bump `version:` in `config.yaml` to match
-3. Commit and push; CI publishes it
+1.19.0 was bumped on master directly: it was offered while CI was still running, its
+tests then failed, and updates failed until a fix was published. A bump on master
+still publishes, but the version job warns about it.
 
 `workflow_dispatch` has a `force` input that overwrites a published version; use it
 only to repair a broken publish.
