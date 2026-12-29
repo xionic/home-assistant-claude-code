@@ -14,7 +14,7 @@
  * more than words in Claude's replies, and the title (the first message) most.
  */
 import { statSync } from 'fs';
-import { sessionFile, scanMessageLines, lineToItems, listSessions } from './sessions.js';
+import { sessionFile, scanMessageLines, lineToItems, listSessions, resetTitleCache } from './sessions.js';
 
 const index = new Map();   // id → { ino, size, offset, toolNames, docs, words }
 const vocab = new Map();   // word → how many chats contain it
@@ -200,4 +200,4 @@ export async function searchSessions(query) {
 }
 
 /** For tests: forget everything. */
-export function resetIndex() { index.clear(); vocab.clear(); }
+export function resetIndex() { index.clear(); vocab.clear(); resetTitleCache(); }

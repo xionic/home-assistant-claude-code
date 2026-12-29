@@ -306,6 +306,10 @@ function titleFromLine(ln) {
   return t ? (t.length > 80 ? t.slice(0, 80) + '…' : t) : null;
 }
 
+/** For tests: forget cached titles. A file deleted and written again can get
+ *  the same inode back, and then a longer one keeps the old file's title. */
+export function resetTitleCache() { titleCache.clear(); }
+
 export function sessionTitle(id) {
   const file = sessionFile(id);
   let st;
